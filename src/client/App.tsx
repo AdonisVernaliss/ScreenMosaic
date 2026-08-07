@@ -1,0 +1,533 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { io, type Socket } from 'socket.io-client';
+import type {
+  Ack,
+  ClientEvents,
+  OwnerRoomState,
+  PublicRoomState,
+  SceneName,
+  ServerEvents,
+  TileLayout
+} from '../shared/protocol';
+import { LayoutEditor } from './LayoutEditor';
+import { MosaicCanvas } from './MosaicCanvas';
+import { QRPanel } from './QRPanel';
+import { getDeviceId, publicRoomUrl, readViewport } from './device';
+import { request } from './socket-request';
+import { useClockSync } from './use-clock-sync';
+
+type MosaicSocket = Socket<ServerEvents, ClientEvents>;
+type Mode = 'home' | 'controller' | 'display';
+
+interface ActiveSession {
+  code: string;
+  ownerToken: string | null;
+}
+
+const ownerStorageKey = (code: string) => `screenmosaic.owner.${code}`;
+
+export function App() {
+  const socket = useMemo<MosaicSocket>(
+    () => io({ autoConnect: false, transports: ['websocket', 'polling'] }),
+    []
+  );
+  const deviceId = useMemo(getDeviceId, []);
+  const initialCode = useMemo(
+    () => new URLSearchParams(window.location.search).get('room')?.toUpperCase() ?? '',
+    []
+  );
+  const initialMode = useMemo(() => new URLSearchParams(window.location.search).get('mode'), []);
+  const [room, setRoom] = useState<PublicRoomState | null>(null);
+  const [mode, setMode] = useState<Mode>(
+    initialCode && initialMode !== 'controller' ? 'display' : 'home'
+  );
+  const [connection, setConnection] = useState<'connecting' | 'connected' | 'offline'>(
+    'connecting'
+  );
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [joinCode, setJoinCode] = useState(initialCode);
+  const sessionRef = useRef<ActiveSession | null>(null);
+  const pendingJoinRef = useRef(initialCode);
+  const clockOffset = useClockSync(socket, room !== null);
+
+  const joinSession = useCallback(
+    async (code: string, preserveMode = false) => {
+      const normalized = code.trim().toUpperCase();
+      if (!normalized) return;
+      setBusy(true);
+      setError(null);
+      try {
+        const state = await request<PublicRoomState>((ack) =>
+          socket.emit('session:join', { code: normalized, deviceId, viewport: readViewport() }, ack)
+        );
+        const ownerToken = window.sessionStorage.getItem(ownerStorageKey(state.code));
+        sessionRef.current = { code: state.code, ownerToken };
+        pendingJoinRef.current = '';
+        setRoom(state);
+        setMode(
+          preserveMode && ownerToken
+            ? 'controller'
+            : ownerToken && initialMode === 'controller'
+              ? 'controller'
+              : 'display'
+        );
+        window.history.replaceState(
+          {},
+          '',
+          `/?room=${encodeURIComponent(state.code)}${ownerToken && initialMode === 'controller' ? '&mode=controller' : ''}`
+        );
+      } catch (reason) {
+        setError(reason instanceof Error ? reason.message : 'Could not join this mosaic.');
+        pendingJoinRef.current = '';
+        if (!sessionRef.current) setMode('home');
+      } finally {
+        setBusy(false);
+      }
+    },
+    [deviceId, initialMode, socket]
+  );
+
+  useEffect(() => {
+    const onConnect = () => {
+      setConnection('connected');
+      const code = sessionRef.current?.code ?? pendingJoinRef.current;
+      if (code) void joinSession(code, Boolean(sessionRef.current?.ownerToken));
+    };
+    const onDisconnect = () => setConnection('offline');
+    const onState = (next: PublicRoomState) => setRoom(next);
+    const onError = (message: string) => setError(message);
+    socket.on('connect', onConnect);
+    socket.on('disconnect', onDisconnect);
+    socket.on('room:state', onState);
+    socket.on('room:error', onError);
+    socket.connect();
+    return () => {
+      socket.off('connect', onConnect);
+      socket.off('disconnect', onDisconnect);
+      socket.off('room:state', onState);
+      socket.off('room:error', onError);
+      socket.disconnect();
+    };
+  }, [joinSession, socket]);
+
+  useEffect(() => {
+    if (!room || !socket.connected) return;
+    let timer = 0;
+    const publishViewport = () => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(
+        () => socket.emit('viewport:update', { viewport: readViewport() }),
+        180
+      );
+    };
+    window.addEventListener('resize', publishViewport);
+    window.visualViewport?.addEventListener('resize', publishViewport);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener('resize', publishViewport);
+      window.visualViewport?.removeEventListener('resize', publishViewport);
+    };
+  }, [room, socket]);
+
+  const createSession = async () => {
+    if (!socket.connected)
+      return setError('Connecting to the session server… please try again in a moment.');
+    setBusy(true);
+    setError(null);
+    try {
+      const state = await request<OwnerRoomState>((ack) =>
+        socket.emit('session:create', { deviceId, viewport: readViewport() }, ack)
+      );
+      window.sessionStorage.setItem(ownerStorageKey(state.code), state.ownerToken);
+      sessionRef.current = { code: state.code, ownerToken: state.ownerToken };
+      setRoom(state);
+      setMode('controller');
+      window.history.replaceState(
+        {},
+        '',
+        `/?room=${encodeURIComponent(state.code)}&mode=controller`
+      );
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Could not create a mosaic.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const ownerToken = sessionRef.current?.ownerToken;
+  const owner = Boolean(room && ownerToken);
+  const invokeOwner = async (dispatch: (token: string, ack: Ack<PublicRoomState>) => void) => {
+    if (!ownerToken) return setError('This device is not the controller.');
+    setError(null);
+    try {
+      const state = await request<PublicRoomState>((ack) => dispatch(ownerToken, ack));
+      setRoom(state);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'The controller request failed.');
+    }
+  };
+
+  const updateLayout = (device: string, layout: TileLayout) =>
+    void invokeOwner((token, ack) =>
+      socket.emit('layout:set', { ownerToken: token, deviceId: device, layout }, ack)
+    );
+  const arrange = (kind: 'row' | 'grid') => {
+    if (!room) return;
+    const gap = 24;
+    const columns =
+      kind === 'row' ? room.devices.length : Math.max(1, Math.ceil(Math.sqrt(room.devices.length)));
+    let x = 0;
+    let y = 0;
+    let rowHeight = 0;
+    const layouts = room.devices.map((device, index) => {
+      if (index > 0 && index % columns === 0) {
+        x = 0;
+        y += rowHeight + gap;
+        rowHeight = 0;
+      }
+      const layout = { ...device.layout, x, y, rotation: 0 };
+      x += layout.width + gap;
+      rowHeight = Math.max(rowHeight, layout.height);
+      return { deviceId: device.id, layout };
+    });
+    void invokeOwner((token, ack) =>
+      socket.emit('layouts:set', { ownerToken: token, layouts }, ack)
+    );
+  };
+  const setScene = (name: SceneName, imageDataUrl?: string | null) =>
+    void invokeOwner((token, ack) =>
+      socket.emit('scene:set', { ownerToken: token, name, imageDataUrl }, ack)
+    );
+  const setRunning = (running: boolean) =>
+    void invokeOwner((token, ack) =>
+      socket.emit('scene:running', { ownerToken: token, running }, ack)
+    );
+  const chooseImage = (file: File | undefined) => {
+    if (!file) return;
+    if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type) || file.size > 2_000_000) {
+      setError('Use a PNG, JPEG, or WebP image no larger than 2 MB.');
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') setScene('image', reader.result);
+    };
+    reader.onerror = () => setError('The image could not be read.');
+    reader.readAsDataURL(file);
+  };
+
+  if (!room || mode === 'home') {
+    return (
+      <Home
+        busy={busy}
+        connection={connection}
+        error={error}
+        joinCode={joinCode}
+        onCreate={() => void createSession()}
+        onJoin={() => void joinSession(joinCode)}
+        onJoinCode={setJoinCode}
+      />
+    );
+  }
+
+  if (mode === 'display' || !owner) {
+    return (
+      <Display room={room} deviceId={deviceId} clockOffset={clockOffset} connection={connection} />
+    );
+  }
+
+  return (
+    <Controller
+      room={room}
+      deviceId={deviceId}
+      clockOffset={clockOffset}
+      connection={connection}
+      error={error}
+      onArrange={arrange}
+      onLayout={updateLayout}
+      onRunning={setRunning}
+      onScene={setScene}
+      onImage={chooseImage}
+      onDisplay={() => setMode('display')}
+    />
+  );
+}
+
+function Home({
+  busy,
+  connection,
+  error,
+  joinCode,
+  onCreate,
+  onJoin,
+  onJoinCode
+}: {
+  busy: boolean;
+  connection: string;
+  error: string | null;
+  joinCode: string;
+  onCreate: () => void;
+  onJoin: () => void;
+  onJoinCode: (value: string) => void;
+}) {
+  return (
+    <main className="landing">
+      <nav className="brand">
+        <span className="brand-mark">SM</span>
+        <span>ScreenMosaic</span>
+        <span className={`connection ${connection}`}>{connection}</span>
+      </nav>
+      <section className="hero">
+        <div className="hero-copy">
+          <span className="eyebrow">A distributed canvas for nearby screens</span>
+          <h1>
+            One scene.
+            <br />
+            <em>Many surfaces.</em>
+          </h1>
+          <p>
+            Turn any group of nearby screens into one shared display. No app install: open a link,
+            place each device, then run a scene across the whole mosaic.
+          </p>
+        </div>
+        <div className="home-card">
+          <span className="eyebrow">Start a mosaic</span>
+          <button
+            className="primary"
+            disabled={busy || connection !== 'connected'}
+            onClick={onCreate}
+          >
+            Create new session <span>↗</span>
+          </button>
+          <div className="or">
+            <span />
+            or join one
+            <span />
+          </div>
+          <form
+            onSubmit={(event) => {
+              event.preventDefault();
+              onJoin();
+            }}
+          >
+            <label htmlFor="room-code">Six-character code</label>
+            <div className="join-row">
+              <input
+                id="room-code"
+                value={joinCode}
+                maxLength={6}
+                placeholder="AB12CD"
+                onChange={(event) =>
+                  onJoinCode(event.target.value.toUpperCase().replace(/[^A-Z0-9]/g, ''))
+                }
+              />
+              <button className="secondary" disabled={busy || joinCode.length !== 6}>
+                Join
+              </button>
+            </div>
+          </form>
+          {error && (
+            <p className="error" role="alert">
+              {error}
+            </p>
+          )}
+        </div>
+      </section>
+      <section className="steps" aria-label="How ScreenMosaic works">
+        <div>
+          <b>01</b>
+          <span>Connect</span>
+          <p>Create a private controller session and scan its invitation.</p>
+        </div>
+        <div>
+          <b>02</b>
+          <span>Calibrate</span>
+          <p>Arrange the actual screens with a visual layout editor.</p>
+        </div>
+        <div>
+          <b>03</b>
+          <span>Perform</span>
+          <p>Every browser renders its own cropped piece of one world.</p>
+        </div>
+      </section>
+    </main>
+  );
+}
+
+function Display({
+  room,
+  deviceId,
+  clockOffset,
+  connection
+}: {
+  room: PublicRoomState;
+  deviceId: string;
+  clockOffset: number;
+  connection: string;
+}) {
+  const requestFullscreen = () =>
+    document.documentElement.requestFullscreen?.().catch(() => undefined);
+  return (
+    <main className="display-stage">
+      <MosaicCanvas
+        room={room}
+        deviceId={deviceId}
+        clockOffset={clockOffset}
+        className="stage-canvas"
+      />
+      {!room.scene.running && (
+        <div className="stage-idle">
+          <span className="brand-mark">SM</span>
+          <span className="eyebrow">
+            Connected · {room.code} · {connection}
+          </span>
+          <p>Waiting for the controller to begin.</p>
+          <button className="secondary" onClick={requestFullscreen}>
+            Enter full screen
+          </button>
+        </div>
+      )}
+    </main>
+  );
+}
+
+function Controller({
+  room,
+  deviceId,
+  clockOffset,
+  connection,
+  error,
+  onArrange,
+  onLayout,
+  onRunning,
+  onScene,
+  onImage,
+  onDisplay
+}: {
+  room: PublicRoomState;
+  deviceId: string;
+  clockOffset: number;
+  connection: string;
+  error: string | null;
+  onArrange: (kind: 'row' | 'grid') => void;
+  onLayout: (deviceId: string, layout: TileLayout) => void;
+  onRunning: (running: boolean) => void;
+  onScene: (name: SceneName) => void;
+  onImage: (file: File | undefined) => void;
+  onDisplay: () => void;
+}) {
+  const inviteUrl = publicRoomUrl(room.code);
+  return (
+    <main className="controller">
+      <header className="controller-header">
+        <div className="brand">
+          <span className="brand-mark">SM</span>
+          <span>ScreenMosaic</span>
+        </div>
+        <div className="controller-meta">
+          <span className={`connection ${connection}`}>{connection}</span>
+          <span className="code-chip">{room.code}</span>
+          <button className="ghost" onClick={onDisplay}>
+            This screen → display
+          </button>
+        </div>
+      </header>
+      <div className="controller-grid">
+        <section className="command-panel">
+          <div className="section-heading">
+            <div>
+              <span className="eyebrow">Controller</span>
+              <h1>{room.devices.length} screens, one world</h1>
+            </div>
+            <span className={room.scene.running ? 'playing' : 'muted'}>
+              {room.scene.running ? 'Live' : 'Paused'}
+            </span>
+          </div>
+          <div className="preview-frame">
+            <MosaicCanvas
+              room={room}
+              deviceId={deviceId}
+              clockOffset={clockOffset}
+              className="preview-canvas"
+            />
+          </div>
+          <div className="scene-picker">
+            <span className="eyebrow">Scene</span>
+            <div className="scene-buttons">
+              {(['orb', 'scanner', 'image'] as const).map((name) => (
+                <button
+                  key={name}
+                  className={room.scene.name === name ? 'scene active' : 'scene'}
+                  onClick={() => onScene(name)}
+                >
+                  {name === 'orb' ? 'Moving object' : name === 'scanner' ? 'Scanner' : 'Image'}
+                </button>
+              ))}
+            </div>
+            {room.scene.name === 'image' && (
+              <label className="upload">
+                <span>Choose image · PNG, JPEG, WebP · 2 MB max</span>
+                <input
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp"
+                  onChange={(event) => onImage(event.target.files?.[0])}
+                />
+              </label>
+            )}
+          </div>
+          <div className="playback">
+            <button className="primary" onClick={() => onRunning(!room.scene.running)}>
+              {room.scene.running ? 'Stop scene' : 'Start scene'}{' '}
+              <span>{room.scene.running ? '■' : '▶'}</span>
+            </button>
+            <p>Starts 850 ms ahead using the server clock; each screen renders locally.</p>
+          </div>
+          {error && (
+            <p className="error" role="alert">
+              {error}
+            </p>
+          )}
+        </section>
+        <aside className="invite-column">
+          <QRPanel url={inviteUrl} />
+          <div className="url-copy">
+            <span className="eyebrow">Local or public link</span>
+            <code>{inviteUrl}</code>
+            <p>
+              On a local network, open the address printed by the development server. The code alone
+              never grants control.
+            </p>
+          </div>
+          <div className="device-list">
+            <span className="eyebrow">Screens</span>
+            {room.devices.map((device) => (
+              <div key={device.id}>
+                <span className={device.connected ? 'dot online' : 'dot'} />
+                {device.label}
+                <small>
+                  {device.viewport.width} × {device.viewport.height}
+                </small>
+              </div>
+            ))}
+          </div>
+        </aside>
+      </div>
+      <section className="calibration-tools">
+        <div className="arrange-buttons">
+          <span className="eyebrow">Quick placement</span>
+          <button className="ghost" onClick={() => onArrange('row')}>
+            Arrange row
+          </button>
+          <button className="ghost" onClick={() => onArrange('grid')}>
+            Arrange grid
+          </button>
+        </div>
+        <p>
+          Use quick placement as a starting point, then drag each tile to match the physical table.
+        </p>
+      </section>
+      <LayoutEditor devices={room.devices} onCommit={onLayout} />
+    </main>
+  );
+}
