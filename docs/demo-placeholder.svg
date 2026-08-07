@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630" role="img" aria-labelledby="title desc">
+  <title id="title">ScreenMosaic demo placeholder</title>
+  <desc id="desc">Three offset screens form one luminous green path.</desc>
+  <rect width="1200" height="630" fill="#071013"/>
+  <g fill="#102226" stroke="#9df8cf" stroke-width="3">
+    <rect x="150" y="208" width="220" height="270"/>
+    <rect x="410" y="150" width="320" height="360"/>
+    <rect x="770" y="238" width="250" height="240"/>
+  </g>
+  <path d="M80 410 C260 310 420 470 605 350 S920 250 1120 340" fill="none" stroke="#c8f6a1" stroke-width="18"/>
+  <circle cx="605" cy="350" r="33" fill="#efffca"/>
+  <text x="600" y="80" fill="#effff0" text-anchor="middle" font-family="system-ui, sans-serif" font-size="42" font-weight="700">ScreenMosaic</text>
+  <text x="600" y="120" fill="#9df8cf" text-anchor="middle" font-family="system-ui, sans-serif" font-size="18" letter-spacing="4">ONE SCENE · MANY SURFACES</text>
+</svg>
+
