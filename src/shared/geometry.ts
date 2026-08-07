@@ -51,7 +51,10 @@ export function boundsForTiles(layouts: TileLayout[]): Bounds {
 }
 
 export function boundsSize(bounds: Bounds): { width: number; height: number } {
-  return { width: Math.max(1, bounds.maxX - bounds.minX), height: Math.max(1, bounds.maxY - bounds.minY) };
+  return {
+    width: Math.max(1, bounds.maxX - bounds.minX),
+    height: Math.max(1, bounds.maxY - bounds.minY)
+  };
 }
 
 export function fitImageInBounds(
@@ -69,4 +72,3 @@ export function fitImageInBounds(
     height
   };
 }
-

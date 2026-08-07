@@ -14,7 +14,6 @@ import {
   updateViewportSchema,
   type Ack,
   type ClientEvents,
-  type PublicRoomState,
   type ServerEvents
 } from '../shared/protocol.js';
 import { RoomStore, type StoredRoom } from './room-store.js';
@@ -50,7 +49,9 @@ export function createMosaicServer(): MosaicServer {
   const staticDirectory = join(process.cwd(), 'dist');
   if (existsSync(staticDirectory)) {
     app.use(express.static(staticDirectory, { index: false, maxAge: '1h' }));
-    app.get('/{*splat}', (_request, response) => response.sendFile(join(staticDirectory, 'index.html')));
+    app.get('/{*splat}', (_request, response) =>
+      response.sendFile(join(staticDirectory, 'index.html'))
+    );
   }
 
   const httpServer = createServer(app);
@@ -71,18 +72,32 @@ export function createMosaicServer(): MosaicServer {
     app,
     httpServer,
     io,
-    listen: (port = Number(process.env.PORT || (process.env.NODE_ENV === 'production' ? 3000 : 3001))) =>
-      new Promise((resolve) => {
-        httpServer.listen(port, '0.0.0.0', () => {
+    listen: (
+      port = Number(process.env.PORT || (process.env.NODE_ENV === 'production' ? 3000 : 3001))
+    ) =>
+      new Promise((resolve, reject) => {
+        const onListening = () => {
+          httpServer.off('error', onError);
           const address = httpServer.address();
           resolve(typeof address === 'object' && address ? address.port : port);
-        });
+        };
+        const onError = (error: Error) => {
+          httpServer.off('listening', onListening);
+          reject(error);
+        };
+        httpServer.once('listening', onListening);
+        httpServer.once('error', onError);
+        httpServer.listen(port, '0.0.0.0');
       }),
     close: () =>
       new Promise((resolve, reject) => {
         clearInterval(sweeper);
         io.close();
-        httpServer.close((error) => (error ? reject(error) : resolve()));
+        httpServer.close((error) => {
+          if (error && (error as NodeJS.ErrnoException).code !== 'ERR_SERVER_NOT_RUNNING')
+            reject(error);
+          else resolve();
+        });
       })
   };
 }
@@ -107,7 +122,12 @@ function configureSocket(
     if (!allow(socket, context, 'join', 4, ack)) return;
     const parsed = joinSessionSchema.safeParse(payload);
     if (!parsed.success) return reject(ack, 'Enter a valid six-character room code.');
-    const room = store.join(parsed.data.code, parsed.data.deviceId, parsed.data.viewport, socket.id);
+    const room = store.join(
+      parsed.data.code,
+      parsed.data.deviceId,
+      parsed.data.viewport,
+      socket.id
+    );
     if (!room) return reject(ack, 'This mosaic is no longer available.');
     attach(socket, context, room, parsed.data.deviceId);
     broadcast(io, store, room);
@@ -118,7 +138,8 @@ function configureSocket(
     if (!allow(socket, context, 'viewport', 8, ack)) return;
     const parsed = updateViewportSchema.safeParse(payload);
     const room = currentRoom(context, store);
-    if (!parsed.success || !room || !context.deviceId) return reject(ack, 'Could not update this screen.');
+    if (!parsed.success || !room || !context.deviceId)
+      return reject(ack, 'Could not update this screen.');
     const updated = store.updateViewport(room.code, context.deviceId, parsed.data.viewport);
     if (!updated) return reject(ack, 'Could not update this screen.');
     broadcast(io, store, updated);
@@ -129,8 +150,11 @@ function configureSocket(
     if (!allow(socket, context, 'layout', 12, ack)) return;
     const parsed = setLayoutSchema.safeParse(payload);
     const room = currentRoom(context, store);
-    if (!parsed.success || !room || !store.isOwner(room, parsed.data.ownerToken)) return reject(ack, 'Only the controller can change the layout.');
-    const updated = store.setLayouts(room.code, [{ deviceId: parsed.data.deviceId, layout: parsed.data.layout }]);
+    if (!parsed.success || !room || !store.isOwner(room, parsed.data.ownerToken))
+      return reject(ack, 'Only the controller can change the layout.');
+    const updated = store.setLayouts(room.code, [
+      { deviceId: parsed.data.deviceId, layout: parsed.data.layout }
+    ]);
     if (!updated) return reject(ack, 'This screen is no longer in the mosaic.');
     broadcast(io, store, updated);
     ack({ ok: true, data: store.toPublic(updated) });
@@ -140,7 +164,8 @@ function configureSocket(
     if (!allow(socket, context, 'layouts', 6, ack)) return;
     const parsed = setLayoutsSchema.safeParse(payload);
     const room = currentRoom(context, store);
-    if (!parsed.success || !room || !store.isOwner(room, parsed.data.ownerToken)) return reject(ack, 'Only the controller can change the layout.');
+    if (!parsed.success || !room || !store.isOwner(room, parsed.data.ownerToken))
+      return reject(ack, 'Only the controller can change the layout.');
     const updated = store.setLayouts(room.code, parsed.data.layouts);
     if (!updated) return reject(ack, 'The layout references a screen that is no longer available.');
     broadcast(io, store, updated);
@@ -151,8 +176,10 @@ function configureSocket(
     if (!allow(socket, context, 'scene', 4, ack)) return;
     const parsed = setSceneSchema.safeParse(payload);
     const room = currentRoom(context, store);
-    if (!parsed.success || !room || !store.isOwner(room, parsed.data.ownerToken)) return reject(ack, 'Only the controller can change the scene.');
-    if (parsed.data.name === 'image' && !parsed.data.imageDataUrl && !room.scene.imageDataUrl) return reject(ack, 'Choose a PNG, JPEG, or WebP image first.');
+    if (!parsed.success || !room || !store.isOwner(room, parsed.data.ownerToken))
+      return reject(ack, 'Only the controller can change the scene.');
+    if (parsed.data.name === 'image' && !parsed.data.imageDataUrl && !room.scene.imageDataUrl)
+      return reject(ack, 'Choose a PNG, JPEG, or WebP image first.');
     const updated = store.setScene(room.code, parsed.data.name, parsed.data.imageDataUrl);
     if (!updated) return reject(ack, 'Could not set the scene.');
     broadcast(io, store, updated);
@@ -163,7 +190,8 @@ function configureSocket(
     if (!allow(socket, context, 'running', 4, ack)) return;
     const parsed = setSceneRunningSchema.safeParse(payload);
     const room = currentRoom(context, store);
-    if (!parsed.success || !room || !store.isOwner(room, parsed.data.ownerToken)) return reject(ack, 'Only the controller can start or stop a scene.');
+    if (!parsed.success || !room || !store.isOwner(room, parsed.data.ownerToken))
+      return reject(ack, 'Only the controller can start or stop a scene.');
     const updated = store.setSceneRunning(room.code, parsed.data.running);
     if (!updated) return reject(ack, 'Could not update playback.');
     broadcast(io, store, updated);
@@ -200,7 +228,11 @@ function currentRoom(context: SocketContext, store: RoomStore): StoredRoom | nul
   return store.get(context.roomCode);
 }
 
-function broadcast(io: Server<ClientEvents, ServerEvents>, store: RoomStore, room: StoredRoom): void {
+function broadcast(
+  io: Server<ClientEvents, ServerEvents>,
+  store: RoomStore,
+  room: StoredRoom
+): void {
   io.to(room.code).emit('room:state', store.toPublic(room));
 }
 
@@ -227,7 +259,10 @@ function reject<T>(ack: Ack<T> | undefined, message: string): void {
   ack?.({ ok: false, error: message });
 }
 
-if (process.argv[1]?.endsWith('/server/index.js') || process.argv[1]?.endsWith('/server/index.ts')) {
+if (
+  process.argv[1]?.endsWith('/server/index.js') ||
+  process.argv[1]?.endsWith('/server/index.ts')
+) {
   const server = createMosaicServer();
   server.listen().then((port) => {
     console.log(`ScreenMosaic signalling server listening on http://0.0.0.0:${port}`);

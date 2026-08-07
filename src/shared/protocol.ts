@@ -81,7 +81,10 @@ export const setLayoutSchema = z.object({
 
 export const setLayoutsSchema = z.object({
   ownerToken: ownerTokenSchema,
-  layouts: z.array(z.object({ deviceId: deviceIdSchema, layout: layoutSchema })).min(1).max(24)
+  layouts: z
+    .array(z.object({ deviceId: deviceIdSchema, layout: layoutSchema }))
+    .min(1)
+    .max(24)
 });
 
 export const imageDataUrlSchema = z
@@ -108,15 +111,23 @@ export interface ServerEvents {
 }
 
 export interface ClientEvents {
-  'session:create': (payload: z.infer<typeof createSessionSchema>, ack: Ack<OwnerRoomState>) => void;
+  'session:create': (
+    payload: z.infer<typeof createSessionSchema>,
+    ack: Ack<OwnerRoomState>
+  ) => void;
   'session:join': (payload: z.infer<typeof joinSessionSchema>, ack: Ack<PublicRoomState>) => void;
-  'viewport:update': (payload: z.infer<typeof updateViewportSchema>, ack?: Ack<PublicRoomState>) => void;
+  'viewport:update': (
+    payload: z.infer<typeof updateViewportSchema>,
+    ack?: Ack<PublicRoomState>
+  ) => void;
   'layout:set': (payload: z.infer<typeof setLayoutSchema>, ack: Ack<PublicRoomState>) => void;
   'layouts:set': (payload: z.infer<typeof setLayoutsSchema>, ack: Ack<PublicRoomState>) => void;
   'scene:set': (payload: z.infer<typeof setSceneSchema>, ack: Ack<PublicRoomState>) => void;
-  'scene:running': (payload: z.infer<typeof setSceneRunningSchema>, ack: Ack<PublicRoomState>) => void;
+  'scene:running': (
+    payload: z.infer<typeof setSceneRunningSchema>,
+    ack: Ack<PublicRoomState>
+  ) => void;
   'time:ping': (payload: z.infer<typeof timePingSchema>, ack: Ack<{ serverNow: number }>) => void;
 }
 
 export type Ack<T> = (result: { ok: true; data: T } | { ok: false; error: string }) => void;
-

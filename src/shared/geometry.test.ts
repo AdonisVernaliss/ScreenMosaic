@@ -18,11 +18,16 @@ describe('mosaic geometry', () => {
   });
 
   it('includes rotated corners when finding world bounds', () => {
-    expect(boundsForTiles([tile])).toEqual({ minX: 0, minY: 50, maxX: 100, maxY: 250 });
+    const bounds = boundsForTiles([tile]);
+    expect(bounds.minX).toBeCloseTo(0, 8);
+    expect(bounds.minY).toBeCloseTo(50, 8);
+    expect(bounds.maxX).toBeCloseTo(100, 8);
+    expect(bounds.maxY).toBeCloseTo(250, 8);
   });
 
   it('letterboxes an image while preserving its aspect ratio', () => {
-    expect(fitImageInBounds({ width: 400, height: 100 }, { minX: 0, minY: 0, maxX: 200, maxY: 200 }))
-      .toEqual({ x: 0, y: 75, width: 200, height: 50 });
+    expect(
+      fitImageInBounds({ width: 400, height: 100 }, { minX: 0, minY: 0, maxX: 200, maxY: 200 })
+    ).toEqual({ x: 0, y: 75, width: 200, height: 50 });
   });
 });

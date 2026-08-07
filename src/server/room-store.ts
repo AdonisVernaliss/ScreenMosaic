@@ -66,7 +66,8 @@ export class RoomStore {
     } else {
       const layouts = [...room.devices.values()].map((device) => device.layout);
       const bounds = boundsForTiles(layouts);
-      const offset = layouts.length === 0 ? { x: 0, y: 0 } : { x: bounds.maxX + 24, y: bounds.minY };
+      const offset =
+        layouts.length === 0 ? { x: 0, y: 0 } : { x: bounds.maxX + 24, y: bounds.minY };
       const device = this.makeDevice(deviceId, viewport, room.devices.size + 1, socketId, offset);
       room.devices.set(deviceId, device);
     }
@@ -82,7 +83,8 @@ export class RoomStore {
     device.socketId = null;
     device.connected = false;
     device.lastSeenAt = Date.now();
-    if (![...room.devices.values()].some((candidate) => candidate.connected)) room.lastEmptyAt = Date.now();
+    if (![...room.devices.values()].some((candidate) => candidate.connected))
+      room.lastEmptyAt = Date.now();
     this.touch(room);
     return room;
   }
@@ -98,7 +100,10 @@ export class RoomStore {
     return room;
   }
 
-  setLayouts(code: string, layouts: Array<{ deviceId: string; layout: TileLayout }>): StoredRoom | null {
+  setLayouts(
+    code: string,
+    layouts: Array<{ deviceId: string; layout: TileLayout }>
+  ): StoredRoom | null {
     const room = this.rooms.get(code);
     if (!room) return null;
     for (const { deviceId, layout } of layouts) {
@@ -110,7 +115,11 @@ export class RoomStore {
     return room;
   }
 
-  setScene(code: string, name: SceneName, imageDataUrl: string | null | undefined): StoredRoom | null {
+  setScene(
+    code: string,
+    name: SceneName,
+    imageDataUrl: string | null | undefined
+  ): StoredRoom | null {
     const room = this.rooms.get(code);
     if (!room) return null;
     room.scene.name = name;
@@ -136,7 +145,14 @@ export class RoomStore {
     return {
       code: room.code,
       devices: [...room.devices.values()]
-        .map(({ socketId: _socketId, ...device }) => device)
+        .map((device): MosaicDevice => ({
+          id: device.id,
+          label: device.label,
+          connected: device.connected,
+          viewport: device.viewport,
+          layout: device.layout,
+          lastSeenAt: device.lastSeenAt
+        }))
         .sort((a, b) => a.label.localeCompare(b.label)),
       scene: { ...room.scene },
       updatedAt: room.updatedAt
@@ -168,7 +184,13 @@ export class RoomStore {
       label: `Screen ${index}`,
       connected: true,
       viewport,
-      layout: { x: position.x, y: position.y, width: viewport.width, height: viewport.height, rotation: 0 },
+      layout: {
+        x: position.x,
+        y: position.y,
+        width: viewport.width,
+        height: viewport.height,
+        rotation: 0
+      },
       lastSeenAt: Date.now(),
       socketId
     };
@@ -177,7 +199,10 @@ export class RoomStore {
   private createUniqueCode(): string {
     let code = '';
     do {
-      code = Array.from({ length: ROOM_CODE_LENGTH }, () => ROOM_ALPHABET[randomBytes(1)[0] % ROOM_ALPHABET.length]).join('');
+      code = Array.from(
+        { length: ROOM_CODE_LENGTH },
+        () => ROOM_ALPHABET[randomBytes(1)[0] % ROOM_ALPHABET.length]
+      ).join('');
     } while (this.rooms.has(code));
     return code;
   }
@@ -188,4 +213,3 @@ export class RoomStore {
 }
 
 export type { StoredRoom };
-
