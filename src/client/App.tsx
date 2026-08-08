@@ -527,7 +527,11 @@ function Controller({
           Use quick placement as a starting point, then drag each tile to match the physical table.
         </p>
       </section>
-      <LayoutEditor devices={room.devices} onCommit={onLayout} />
+      <LayoutEditor
+        key={room.devices.map((device) => device.id).join(':')}
+        devices={room.devices}
+        onCommit={onLayout}
+      />
     </main>
   );
 }

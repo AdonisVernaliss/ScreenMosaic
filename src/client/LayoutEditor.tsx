@@ -1,5 +1,10 @@
-import { useMemo, useRef, useState } from 'react';
-import { boundsForTiles, boundsSize } from '../shared/geometry';
+import { useRef, useState } from 'react';
+import {
+  panLayoutView,
+  viewForTiles,
+  zoomLayoutView,
+  type LayoutView
+} from './layout-viewport';
 import type { MosaicDevice, TileLayout } from '../shared/protocol';
 
 interface LayoutEditorProps {
@@ -14,18 +19,22 @@ interface DragState {
   startY: number;
 }
 
+interface PanState {
+  pointerId: number;
+  startX: number;
+  startY: number;
+  view: LayoutView;
+}
+
 export function LayoutEditor({ devices, onCommit }: LayoutEditorProps) {
   const [selectedId, setSelectedId] = useState<string | null>(devices[0]?.id ?? null);
   const [draft, setDraft] = useState<Record<string, TileLayout>>({});
+  const [view, setView] = useState<LayoutView>(() => viewForTiles(devices.map((device) => device.layout)));
   const drag = useRef<DragState | null>(null);
-  const world = useMemo(
-    () => boundsForTiles(devices.map((device) => draft[device.id] ?? device.layout)),
-    [devices, draft]
-  );
-  const size = boundsSize(world);
-  const padding = Math.max(size.width, size.height) * 0.14 + 80;
-  const viewBox = `${world.minX - padding} ${world.minY - padding} ${size.width + padding * 2} ${size.height + padding * 2}`;
+  const pan = useRef<PanState | null>(null);
   const selected = devices.find((device) => device.id === selectedId) ?? devices[0];
+  const selectedLayout = selected ? draft[selected.id] ?? selected.layout : null;
+  const viewBox = `${view.minX} ${view.minY} ${view.width} ${view.height}`;
 
   const beginDrag = (event: React.PointerEvent<SVGRectElement>, device: MosaicDevice) => {
     event.currentTarget.setPointerCapture(event.pointerId);
@@ -37,29 +46,45 @@ export function LayoutEditor({ devices, onCommit }: LayoutEditorProps) {
     };
     setSelectedId(device.id);
   };
-  const moveDrag = (event: React.PointerEvent<SVGSVGElement>) => {
-    const active = drag.current;
-    if (!active || active.pointerId !== event.pointerId) return;
-    const element = event.currentTarget;
-    const rect = element.getBoundingClientRect();
-    const scaleX = (size.width + padding * 2) / rect.width;
-    const scaleY = (size.height + padding * 2) / rect.height;
-    const current = draft[active.device.id] ?? active.device.layout;
-    setDraft((previous) => ({
-      ...previous,
-      [active.device.id]: {
-        ...current,
-        x: active.device.layout.x + (event.clientX - active.startX) * scaleX,
-        y: active.device.layout.y + (event.clientY - active.startY) * scaleY
-      }
-    }));
+  const beginPan = (event: React.PointerEvent<SVGRectElement>) => {
+    event.currentTarget.setPointerCapture(event.pointerId);
+    pan.current = { pointerId: event.pointerId, startX: event.clientX, startY: event.clientY, view };
   };
-  const endDrag = (event: React.PointerEvent<SVGSVGElement>) => {
-    const active = drag.current;
-    if (!active || active.pointerId !== event.pointerId) return;
-    drag.current = null;
-    const next = draft[active.device.id];
-    if (next) onCommit(active.device.id, next);
+  const moveMap = (event: React.PointerEvent<SVGSVGElement>) => {
+    const activeDrag = drag.current;
+    if (activeDrag?.pointerId === event.pointerId) {
+      const rect = event.currentTarget.getBoundingClientRect();
+      const current = draft[activeDrag.device.id] ?? activeDrag.device.layout;
+      setDraft((previous) => ({
+        ...previous,
+        [activeDrag.device.id]: {
+          ...current,
+          x: activeDrag.device.layout.x +
+            ((event.clientX - activeDrag.startX) * view.width) / Math.max(1, rect.width),
+          y: activeDrag.device.layout.y +
+            ((event.clientY - activeDrag.startY) * view.height) / Math.max(1, rect.height)
+        }
+      }));
+      return;
+    }
+    const activePan = pan.current;
+    if (activePan?.pointerId !== event.pointerId) return;
+    const rect = event.currentTarget.getBoundingClientRect();
+    setView(
+      panLayoutView(activePan.view, event.clientX - activePan.startX, event.clientY - activePan.startY, {
+        width: rect.width,
+        height: rect.height
+      })
+    );
+  };
+  const endMap = (event: React.PointerEvent<SVGSVGElement>) => {
+    const activeDrag = drag.current;
+    if (activeDrag?.pointerId === event.pointerId) {
+      drag.current = null;
+      const next = draft[activeDrag.device.id];
+      if (next) onCommit(activeDrag.device.id, next);
+    }
+    if (pan.current?.pointerId === event.pointerId) pan.current = null;
   };
   const updateSelected = (field: 'x' | 'y' | 'rotation', value: number) => {
     if (!selected || !Number.isFinite(value)) return;
@@ -70,6 +95,10 @@ export function LayoutEditor({ devices, onCommit }: LayoutEditorProps) {
     if (!selected) return;
     onCommit(selected.id, draft[selected.id] ?? selected.layout);
   };
+  const focus = (device: MosaicDevice) => {
+    setSelectedId(device.id);
+    setView(viewForTiles([draft[device.id] ?? device.layout]));
+  };
 
   return (
     <section className="layout-editor" aria-label="Mosaic layout editor">
@@ -78,60 +107,108 @@ export function LayoutEditor({ devices, onCommit }: LayoutEditorProps) {
           <span className="eyebrow">Calibrate</span>
           <h2>Place the real screens</h2>
         </div>
-        <span className="muted">Drag tiles. Values use viewport pixels.</span>
+        <span className="muted">Select, zoom, or drag the map to place each screen.</span>
       </div>
-      <svg
-        className="layout-map"
-        viewBox={viewBox}
-        onPointerMove={moveDrag}
-        onPointerUp={endDrag}
-        onPointerCancel={endDrag}
-      >
-        <rect
-          x={world.minX - padding}
-          y={world.minY - padding}
-          width={size.width + padding * 2}
-          height={size.height + padding * 2}
-          fill="#0a171a"
-        />
-        {devices.map((device) => {
-          const tile = draft[device.id] ?? device.layout;
-          const selectedTile = selectedId === device.id;
-          return (
-            <g
-              key={device.id}
-              transform={`translate(${tile.x} ${tile.y}) rotate(${tile.rotation})`}
-            >
-              <rect
-                className={selectedTile ? 'layout-tile selected' : 'layout-tile'}
-                width={tile.width}
-                height={tile.height}
-                onPointerDown={(event) => beginDrag(event, device)}
-              />
-              <text x={tile.width / 2} y={tile.height / 2 - 5} textAnchor="middle">
-                {device.label}
-              </text>
-              <text
-                x={tile.width / 2}
-                y={tile.height / 2 + 18}
-                textAnchor="middle"
-                className={device.connected ? 'tile-status online' : 'tile-status'}
+      <div className="layout-map-frame">
+        <div className="layout-map-tools" aria-label="Layout map controls">
+          <button
+            aria-label="Zoom in"
+            className="map-tool"
+            type="button"
+            onClick={() => setView((current) => zoomLayoutView(current, 0.72))}
+          >
+            +
+          </button>
+          <button
+            aria-label="Zoom out"
+            className="map-tool"
+            type="button"
+            onClick={() => setView((current) => zoomLayoutView(current, 1.38))}
+          >
+            −
+          </button>
+          <button
+            className="map-tool map-tool-word"
+            type="button"
+            onClick={() => setView(viewForTiles(devices.map((device) => draft[device.id] ?? device.layout)))}
+          >
+            Fit
+          </button>
+        </div>
+        <svg
+          className="layout-map"
+          viewBox={viewBox}
+          onPointerMove={moveMap}
+          onPointerUp={endMap}
+          onPointerCancel={endMap}
+          onWheel={(event) => {
+            event.preventDefault();
+            setView((current) => zoomLayoutView(current, event.deltaY > 0 ? 1.2 : 0.83));
+          }}
+        >
+          <rect
+            className="layout-map-background"
+            x={view.minX}
+            y={view.minY}
+            width={view.width}
+            height={view.height}
+            onPointerDown={beginPan}
+          />
+          {devices.map((device) => {
+            const tile = draft[device.id] ?? device.layout;
+            const selectedTile = selectedId === device.id;
+            return (
+              <g
+                key={device.id}
+                transform={`translate(${tile.x} ${tile.y}) rotate(${tile.rotation})`}
               >
-                {device.connected ? 'online' : 'offline'}
-              </text>
-            </g>
-          );
-        })}
-      </svg>
-      {selected && (
+                <rect
+                  className={selectedTile ? 'layout-tile selected' : 'layout-tile'}
+                  width={tile.width}
+                  height={tile.height}
+                  onPointerDown={(event) => beginDrag(event, device)}
+                />
+                <text x={tile.width / 2} y={tile.height / 2 - 5} textAnchor="middle">
+                  {device.label}
+                </text>
+                <text
+                  x={tile.width / 2}
+                  y={tile.height / 2 + 18}
+                  textAnchor="middle"
+                  className={device.connected ? 'tile-status online' : 'tile-status'}
+                >
+                  {device.connected ? 'online' : 'offline'}
+                </text>
+              </g>
+            );
+          })}
+        </svg>
+      </div>
+      <div className="screen-picker" aria-label="Select a screen on the map">
+        {devices.map((device) => (
+          <button
+            className={device.id === selectedId ? 'screen-picker-item selected' : 'screen-picker-item'}
+            key={device.id}
+            type="button"
+            onClick={() => focus(device)}
+          >
+            <span className={device.connected ? 'dot online' : 'dot'} />
+            <span>{device.label}</span>
+          </button>
+        ))}
+      </div>
+      {selected && selectedLayout && (
         <div className="tile-controls">
           <span className="tile-name">{selected.label}</span>
+          <button className="ghost" type="button" onClick={() => focus(selected)}>
+            Focus map
+          </button>
           <label>
             X
             <input
               aria-label="Tile x position"
               type="number"
-              value={Math.round((draft[selected.id] ?? selected.layout).x)}
+              value={Math.round(selectedLayout.x)}
               onChange={(event) => updateSelected('x', Number(event.target.value))}
               onBlur={commitSelected}
             />
@@ -141,7 +218,7 @@ export function LayoutEditor({ devices, onCommit }: LayoutEditorProps) {
             <input
               aria-label="Tile y position"
               type="number"
-              value={Math.round((draft[selected.id] ?? selected.layout).y)}
+              value={Math.round(selectedLayout.y)}
               onChange={(event) => updateSelected('y', Number(event.target.value))}
               onBlur={commitSelected}
             />
@@ -151,7 +228,7 @@ export function LayoutEditor({ devices, onCommit }: LayoutEditorProps) {
             <input
               aria-label="Tile angle"
               type="number"
-              value={Math.round((draft[selected.id] ?? selected.layout).rotation)}
+              value={Math.round(selectedLayout.rotation)}
               onChange={(event) => updateSelected('rotation', Number(event.target.value))}
               onBlur={commitSelected}
             />
@@ -159,18 +236,14 @@ export function LayoutEditor({ devices, onCommit }: LayoutEditorProps) {
           <button
             type="button"
             className="ghost"
-            onClick={() => {
-              updateSelected('rotation', (draft[selected.id] ?? selected.layout).rotation - 90);
-            }}
+            onClick={() => updateSelected('rotation', selectedLayout.rotation - 90)}
           >
             ↶ 90°
           </button>
           <button
             type="button"
             className="ghost"
-            onClick={() => {
-              updateSelected('rotation', (draft[selected.id] ?? selected.layout).rotation + 90);
-            }}
+            onClick={() => updateSelected('rotation', selectedLayout.rotation + 90)}
           >
             ↷ 90°
           </button>
