@@ -6,6 +6,7 @@ import type {
   OwnerRoomState,
   PublicRoomState,
   ScreenIdentify,
+  ScreenRemoved,
   SceneName,
   ServerEvents,
   TileLayout
@@ -75,7 +76,16 @@ export function App() {
       setError(null);
       try {
         const state = await request<PublicRoomState>((ack) =>
-          socket.emit('session:join', { code: normalized, deviceId, viewport: readViewport() }, ack)
+          socket.emit(
+            'session:join',
+            {
+              code: normalized,
+              deviceId,
+              viewport: readViewport(),
+              ownerToken: window.sessionStorage.getItem(ownerStorageKey(normalized)) ?? undefined
+            },
+            ack
+          )
         );
         const ownerToken = window.sessionStorage.getItem(ownerStorageKey(state.code));
         const nextMode: Mode =
@@ -122,11 +132,24 @@ export function App() {
         Math.max(0, notice.expiresAt - Date.now())
       );
     };
+    const onScreenRemoved = (notice: ScreenRemoved) => {
+      if (notice.deviceId !== deviceId || sessionRef.current?.ownerToken) return;
+      window.localStorage.removeItem(LAST_ROOM_STORAGE_KEY);
+      sessionRef.current = null;
+      pendingJoinRef.current = '';
+      setIdentifyNotice(null);
+      setRoom(null);
+      setMode('home');
+      window.history.replaceState({}, '', '/');
+      socket.disconnect();
+      socket.connect();
+    };
     socket.on('connect', onConnect);
     socket.on('disconnect', onDisconnect);
     socket.on('room:state', onState);
     socket.on('room:error', onError);
     socket.on('screen:identify', onIdentify);
+    socket.on('screen:removed', onScreenRemoved);
     socket.connect();
     return () => {
       socket.off('connect', onConnect);
@@ -134,13 +157,14 @@ export function App() {
       socket.off('room:state', onState);
       socket.off('room:error', onError);
       socket.off('screen:identify', onIdentify);
+      socket.off('screen:removed', onScreenRemoved);
       if (identifyTimer.current) window.clearTimeout(identifyTimer.current);
       socket.disconnect();
     };
-  }, [joinSession, socket]);
+  }, [deviceId, joinSession, socket]);
 
   useEffect(() => {
-    if (!room || !socket.connected) return;
+    if (!room?.devices.some((device) => device.id === deviceId) || !socket.connected) return;
     let timer = 0;
     const publishViewport = () => {
       window.clearTimeout(timer);
@@ -156,16 +180,16 @@ export function App() {
       window.removeEventListener('resize', publishViewport);
       window.visualViewport?.removeEventListener('resize', publishViewport);
     };
-  }, [room, socket]);
+  }, [deviceId, room, socket]);
 
-  const createSession = async () => {
+  const createSession = async (joinAsDisplay: boolean) => {
     if (!socket.connected)
       return setError('Connecting to the session server… please try again in a moment.');
     setBusy(true);
     setError(null);
     try {
       const state = await request<OwnerRoomState>((ack) =>
-        socket.emit('session:create', { deviceId, viewport: readViewport() }, ack)
+        socket.emit('session:create', { deviceId, viewport: readViewport(), joinAsDisplay }, ack)
       );
       window.sessionStorage.setItem(ownerStorageKey(state.code), state.ownerToken);
       window.localStorage.setItem(LAST_ROOM_STORAGE_KEY, state.code);
@@ -236,6 +260,10 @@ export function App() {
     void invokeOwner((token, ack) =>
       socket.emit('screen:identify', { ownerToken: token, deviceId }, ack)
     );
+  const removeScreen = (deviceId: string) =>
+    void invokeOwner((token, ack) =>
+      socket.emit('screen:remove', { ownerToken: token, deviceId }, ack)
+    );
   const showDisplay = () => {
     setMode('display');
     if (room) window.history.replaceState({}, '', `/?room=${encodeURIComponent(room.code)}`);
@@ -273,7 +301,7 @@ export function App() {
         connection={connection}
         error={error}
         joinCode={joinCode}
-        onCreate={() => void createSession()}
+        onCreate={(joinAsDisplay) => void createSession(joinAsDisplay)}
         onJoin={() => void joinSession(joinCode)}
         onJoinCode={setJoinCode}
       />
@@ -306,6 +334,7 @@ export function App() {
       onScene={setScene}
       onImage={chooseImage}
       onIdentify={identifyScreen}
+      onRemove={removeScreen}
       onDisplay={showDisplay}
     />
   );
@@ -324,10 +353,11 @@ function Home({
   connection: string;
   error: string | null;
   joinCode: string;
-  onCreate: () => void;
+  onCreate: (joinAsDisplay: boolean) => void;
   onJoin: () => void;
   onJoinCode: (value: string) => void;
 }) {
+  const [joinAsDisplay, setJoinAsDisplay] = useState(false);
   return (
     <main className="landing">
       <nav className="brand">
@@ -353,10 +383,21 @@ function Home({
           <button
             className="primary"
             disabled={busy || connection !== 'connected'}
-            onClick={onCreate}
+            onClick={() => onCreate(joinAsDisplay)}
           >
-            Create new session <span>↗</span>
+            Create controller room <span>↗</span>
           </button>
+          <label className="participation-choice">
+            <input
+              checked={joinAsDisplay}
+              type="checkbox"
+              onChange={(event) => setJoinAsDisplay(event.target.checked)}
+            />
+            <span>
+              Use this device as a screen
+              <small>Leave this off when this phone is only the controller.</small>
+            </span>
+          </label>
           <div className="or">
             <span />
             or join one
@@ -530,6 +571,7 @@ function Controller({
   onScene,
   onImage,
   onIdentify,
+  onRemove,
   onDisplay
 }: {
   room: PublicRoomState;
@@ -543,6 +585,7 @@ function Controller({
   onScene: (name: SceneName) => void;
   onImage: (file: File | undefined) => void;
   onIdentify: (deviceId: string) => void;
+  onRemove: (deviceId: string) => void;
   onDisplay: () => void;
 }) {
   const inviteUrl = publicRoomUrl(room.code);
@@ -633,19 +676,30 @@ function Controller({
           <div className="device-list">
             <span className="eyebrow">Screens</span>
             {room.devices.map((device) => (
-              <div key={device.id}>
+              <div className="device-row" key={device.id}>
                 <span className={device.connected ? 'dot online' : 'dot'} />
-                {device.label}
-                <small>
-                  {device.viewport.width} × {device.viewport.height}
-                </small>
-                <button
-                  className="device-identify"
-                  type="button"
-                  onClick={() => onIdentify(device.id)}
-                >
-                  Find
-                </button>
+                <span className="device-name">
+                  {device.label}
+                  <small>
+                    {device.viewport.width} × {device.viewport.height}
+                  </small>
+                </span>
+                <span className="device-actions">
+                  <button
+                    className="device-identify"
+                    type="button"
+                    onClick={() => onIdentify(device.id)}
+                  >
+                    Find
+                  </button>
+                  <button
+                    className="device-remove"
+                    type="button"
+                    onClick={() => onRemove(device.id)}
+                  >
+                    Remove
+                  </button>
+                </span>
               </div>
             ))}
           </div>
