@@ -254,6 +254,58 @@ label {
   height: 100%;
   display: block;
 }
+.stage-controls {
+  position: fixed;
+  z-index: 2;
+  top: max(12px, env(safe-area-inset-top));
+  left: 50%;
+  display: flex;
+  max-width: calc(100vw - 24px);
+  align-items: center;
+  gap: 6px;
+  padding: 5px;
+  border: 1px solid rgba(216, 246, 228, 0.17);
+  background: rgba(7, 16, 19, 0.8);
+  color: #a9bbb3;
+  font-size: 11px;
+  transform: translateX(-50%);
+  backdrop-filter: blur(12px);
+}
+.stage-controls > span {
+  padding: 0 7px;
+  white-space: nowrap;
+}
+.stage-control,
+.stage-controls-reveal {
+  min-height: 32px;
+  border: 1px solid rgba(216, 246, 228, 0.18);
+  background: transparent;
+  color: #e9f4e9;
+  font-size: 11px;
+  font-weight: 700;
+}
+.stage-control {
+  padding: 0 9px;
+}
+.stage-control:hover {
+  border-color: #9df8cf;
+  color: #d8ffbe;
+}
+.stage-control.quiet {
+  color: #9bada5;
+}
+.stage-controls-reveal {
+  position: fixed;
+  z-index: 2;
+  top: max(12px, env(safe-area-inset-top));
+  right: max(12px, env(safe-area-inset-right));
+  width: 38px;
+  border-radius: 99px;
+  background: rgba(7, 16, 19, 0.8);
+  font-size: 16px;
+  line-height: 0;
+  backdrop-filter: blur(12px);
+}
 .stage-idle {
   position: fixed;
   inset: 0;
@@ -277,14 +329,13 @@ label {
 .screen-identification {
   position: fixed;
   inset: 0;
-  z-index: 2;
+  z-index: 3;
   display: grid;
   place-content: center;
   gap: 12px;
   padding: 32px;
   background:
-    radial-gradient(circle, rgba(200, 246, 161, 0.25), transparent 42%),
-    rgba(7, 16, 19, 0.72);
+    radial-gradient(circle, rgba(200, 246, 161, 0.25), transparent 42%), rgba(7, 16, 19, 0.72);
   color: #effbe9;
   text-align: center;
   animation: screen-identification-pulse 0.8s ease-in-out infinite alternate;
@@ -721,6 +772,10 @@ label {
   .playback {
     align-items: flex-start;
     flex-direction: column;
+  }
+  .stage-controls > span,
+  .stage-control.quiet {
+    display: none;
   }
   .qr-panel {
     grid-template-columns: 105px 1fr;

@@ -15,6 +15,7 @@ import { MosaicCanvas } from './MosaicCanvas';
 import { QRPanel } from './QRPanel';
 import { getDeviceId, publicRoomUrl, readViewport } from './device';
 import { request } from './socket-request';
+import { LAST_ROOM_STORAGE_KEY, roomCodeToResume } from './session-state';
 import { useClockSync } from './use-clock-sync';
 
 type MosaicSocket = Socket<ServerEvents, ClientEvents>;
@@ -34,14 +35,15 @@ export function App() {
   );
   const deviceId = useMemo(getDeviceId, []);
   const initialCode = useMemo(
-    () => new URLSearchParams(window.location.search).get('room')?.toUpperCase() ?? '',
+    () =>
+      roomCodeToResume(
+        window.location.search,
+        window.localStorage.getItem(LAST_ROOM_STORAGE_KEY)
+      ) ?? '',
     []
   );
-  const initialMode = useMemo(() => new URLSearchParams(window.location.search).get('mode'), []);
   const [room, setRoom] = useState<PublicRoomState | null>(null);
-  const [mode, setMode] = useState<Mode>(
-    initialCode && initialMode !== 'controller' ? 'display' : 'home'
-  );
+  const [mode, setMode] = useState<Mode>(initialCode ? 'display' : 'home');
   const [connection, setConnection] = useState<'connecting' | 'connected' | 'offline'>(
     'connecting'
   );
@@ -51,8 +53,13 @@ export function App() {
   const [identifyNotice, setIdentifyNotice] = useState<ScreenIdentify | null>(null);
   const sessionRef = useRef<ActiveSession | null>(null);
   const pendingJoinRef = useRef(initialCode);
+  const modeRef = useRef<Mode>(initialCode ? 'display' : 'home');
   const identifyTimer = useRef<number | null>(null);
   const clockOffset = useClockSync(socket, room !== null);
+
+  useEffect(() => {
+    modeRef.current = mode;
+  }, [mode]);
 
   const joinSession = useCallback(
     async (code: string, preserveMode = false) => {
@@ -65,30 +72,31 @@ export function App() {
           socket.emit('session:join', { code: normalized, deviceId, viewport: readViewport() }, ack)
         );
         const ownerToken = window.sessionStorage.getItem(ownerStorageKey(state.code));
+        const nextMode: Mode =
+          ownerToken && (!preserveMode || modeRef.current === 'controller')
+            ? 'controller'
+            : 'display';
         sessionRef.current = { code: state.code, ownerToken };
         pendingJoinRef.current = '';
+        window.localStorage.setItem(LAST_ROOM_STORAGE_KEY, state.code);
         setRoom(state);
-        setMode(
-          preserveMode && ownerToken
-            ? 'controller'
-            : ownerToken && initialMode === 'controller'
-              ? 'controller'
-              : 'display'
-        );
+        setMode(nextMode);
         window.history.replaceState(
           {},
           '',
-          `/?room=${encodeURIComponent(state.code)}${ownerToken && initialMode === 'controller' ? '&mode=controller' : ''}`
+          `/?room=${encodeURIComponent(state.code)}${nextMode === 'controller' ? '&mode=controller' : ''}`
         );
       } catch (reason) {
         setError(reason instanceof Error ? reason.message : 'Could not join this mosaic.');
         pendingJoinRef.current = '';
+        if (window.localStorage.getItem(LAST_ROOM_STORAGE_KEY) === normalized)
+          window.localStorage.removeItem(LAST_ROOM_STORAGE_KEY);
         if (!sessionRef.current) setMode('home');
       } finally {
         setBusy(false);
       }
     },
-    [deviceId, initialMode, socket]
+    [deviceId, socket]
   );
 
   useEffect(() => {
@@ -154,6 +162,7 @@ export function App() {
         socket.emit('session:create', { deviceId, viewport: readViewport() }, ack)
       );
       window.sessionStorage.setItem(ownerStorageKey(state.code), state.ownerToken);
+      window.localStorage.setItem(LAST_ROOM_STORAGE_KEY, state.code);
       sessionRef.current = { code: state.code, ownerToken: state.ownerToken };
       setRoom(state);
       setMode('controller');
@@ -221,6 +230,22 @@ export function App() {
     void invokeOwner((token, ack) =>
       socket.emit('screen:identify', { ownerToken: token, deviceId }, ack)
     );
+  const showDisplay = () => {
+    setMode('display');
+    if (room) window.history.replaceState({}, '', `/?room=${encodeURIComponent(room.code)}`);
+  };
+  const leaveSession = () => {
+    window.localStorage.removeItem(LAST_ROOM_STORAGE_KEY);
+    sessionRef.current = null;
+    pendingJoinRef.current = '';
+    setIdentifyNotice(null);
+    setError(null);
+    setRoom(null);
+    setMode('home');
+    window.history.replaceState({}, '', '/');
+    socket.disconnect();
+    socket.connect();
+  };
   const chooseImage = (file: File | undefined) => {
     if (!file) return;
     if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type) || file.size > 2_000_000) {
@@ -257,6 +282,7 @@ export function App() {
         clockOffset={clockOffset}
         connection={connection}
         identifyNotice={identifyNotice}
+        onLeave={leaveSession}
       />
     );
   }
@@ -274,7 +300,7 @@ export function App() {
       onScene={setScene}
       onImage={chooseImage}
       onIdentify={identifyScreen}
-      onDisplay={() => setMode('display')}
+      onDisplay={showDisplay}
     />
   );
 }
@@ -385,16 +411,31 @@ function Display({
   deviceId,
   clockOffset,
   connection,
-  identifyNotice
+  identifyNotice,
+  onLeave
 }: {
   room: PublicRoomState;
   deviceId: string;
   clockOffset: number;
   connection: string;
   identifyNotice: ScreenIdentify | null;
+  onLeave: () => void;
 }) {
-  const requestFullscreen = () =>
-    document.documentElement.requestFullscreen?.().catch(() => undefined);
+  const [isFullscreen, setIsFullscreen] = useState(Boolean(document.fullscreenElement));
+  const [controlsVisible, setControlsVisible] = useState(true);
+
+  useEffect(() => {
+    const updateFullscreen = () => setIsFullscreen(Boolean(document.fullscreenElement));
+    document.addEventListener('fullscreenchange', updateFullscreen);
+    return () => document.removeEventListener('fullscreenchange', updateFullscreen);
+  }, []);
+
+  const toggleFullscreen = () => {
+    const action = document.fullscreenElement
+      ? document.exitFullscreen?.()
+      : document.documentElement.requestFullscreen?.();
+    void action?.catch(() => undefined);
+  };
   return (
     <main className="display-stage">
       <MosaicCanvas
@@ -410,6 +451,31 @@ function Display({
           <p>Matched in the controller.</p>
         </div>
       )}
+      {controlsVisible ? (
+        <aside className="stage-controls" aria-label="Display controls">
+          <span>
+            {room.devices.find((device) => device.id === deviceId)?.label} · {connection}
+          </span>
+          <button className="stage-control" type="button" onClick={toggleFullscreen}>
+            {isFullscreen ? 'Exit full screen' : 'Full screen'}
+          </button>
+          <button className="stage-control" type="button" onClick={() => setControlsVisible(false)}>
+            Hide controls
+          </button>
+          <button className="stage-control quiet" type="button" onClick={onLeave}>
+            Leave
+          </button>
+        </aside>
+      ) : (
+        <button
+          aria-label="Show display controls"
+          className="stage-controls-reveal"
+          type="button"
+          onClick={() => setControlsVisible(true)}
+        >
+          ···
+        </button>
+      )}
       {!room.scene.running && (
         <div className="stage-idle">
           <span className="brand-mark">SM</span>
@@ -417,9 +483,6 @@ function Display({
             Connected · {room.code} · {connection}
           </span>
           <p>Waiting for the controller to begin.</p>
-          <button className="secondary" onClick={requestFullscreen}>
-            Enter full screen
-          </button>
         </div>
       )}
     </main>
