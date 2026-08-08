@@ -6,13 +6,15 @@ ScreenMosaic is an installation-free web app that turns phones, tablets, laptops
 
 ![Demo slot](docs/demo-placeholder.svg)
 
-The vertical slice is real: create a session, scan its QR code or enter its six-character code on other devices, calibrate the layout, and run a scene. Moving Object, Scanner, and Image scenes are rendered independently on every screen from shared state and a server-time start marker—there is no streamed video.
+The vertical slice is real: create a session, scan its one-time QR invitation or request access with a six-character pairing code, approve each screen, calibrate the layout, and run a scene. Moving Object, Scanner, and Image scenes are rendered independently on every screen from shared state and a server-time start marker—there is no streamed video.
 
 ## Features
 
-- QR-link and six-character session joining
-- Stable per-browser screen identity, predictable reconnects, and return-to-room state
-- Owner-only controller commands; a room code does not grant control
+- Short-lived, single-use QR invitations and approval-gated six-character pairing
+- Opaque, server-issued controller and screen sessions with predictable reconnects
+- Controller-only commands; room codes and screen invitations never grant control
+- Four-digit visual confirmation before a pending screen is approved; abandoned requests expire after five minutes
+- Isolated demo rooms for trying the complete flow without reusing another event room
 - Controller-only room creation: the device that creates a session can stay out of the mosaic
 - Controller-side removal of an active screen, which returns that device to its start page
 - Visual manual calibration with zoom, pan, screen focus, dragging, numeric positions, 90° rotation, row, and grid starting layouts
@@ -21,7 +23,7 @@ The vertical slice is real: create a session, scan its QR code or enter its six-
 - Locally rendered Moving Object, Scanner, and split Image scenes
 - Four-sample, low-latency clock-offset estimate and a coordinated future start
 - Responsive display mode with persistent full-screen, hide-controls, and leave controls
-- Input validation, event-rate limits, in-memory image size limits, and automatic idle-room cleanup
+- Exact-origin checks, shared request limits, event-rate limits, input validation, in-memory image limits, and automatic idle-room cleanup
 
 ## Quick start
 
@@ -50,21 +52,22 @@ WebSockets to the local production server while keeping the same hostname betwee
 ## Three-screen demonstration
 
 1. Start the app from a computer on the same Wi-Fi network as three devices.
-2. On the first device, select **Create controller room**. Leave **Use this device as a screen** off when it is only the controller; it can still show the QR code, choose scenes, and arrange every other display.
-3. On each additional device, scan the code or open the network URL and enter the six-character room code. They open directly in display mode.
+2. On the first device, select **Create private event room**. Leave **Use this device as a screen** off when it is only the controller; it can still show the QR code, choose scenes, and arrange every other display.
+3. On each additional device, scan the one-time QR code or open the network URL and enter the six-character pairing code. Match its four-digit confirmation code in the controller and approve it. Only then does it enter display mode.
 4. Place the devices on the table. In the controller’s **Place the real screens** editor, select a screen, zoom or pan the map, then drag tiles and adjust rotation until they match the physical arrangement. Use **Find** to light up a particular phone; **Remove** returns a device to its start page. **Arrange row** and **Arrange grid** are only starting points.
 5. Select **Moving object**, then **Start scene**. The glow moves through the calculated world and crosses the physical screen boundaries.
 6. Try **Scanner**, then choose a PNG, JPEG, or WebP image (up to 2 MB) for **Image**. Every screen receives only a cropped view at render time.
 
-If a display temporarily disconnects, the room continues. Reopening the same browser reconnects its saved screen identity rather than adding a duplicate; returning to the root address also resumes its latest room while it remains available. **Leave** clears that local return target.
+If a display temporarily disconnects, the room continues. Reopening the same browser resumes the opaque screen session stored in an `HttpOnly` cookie rather than adding a duplicate. **Leave** revokes that session and clears its cookie.
 
 ## Architecture
 
 ```text
 controller browser ─┐
-display browser ────┼── Socket.IO signalling server ── in-memory room state
-display browser ────┘             │
-        │                          └── validates owner commands, fans out state
+pending screen ─────┼── HTTPS + Socket.IO server ── in-memory room/session state
+approved display ───┘             │
+        │                          ├── authenticates opaque cookie sessions
+        │                          └── validates controller commands, fans out state
         └── Canvas renders the screen's inverse-transformed world viewport
 ```
 
@@ -74,7 +77,7 @@ Read [the architecture and research decision record](docs/ARCHITECTURE.md) for r
 
 ## Browser and network notes
 
-The core path uses WebSockets, Canvas, local storage, and full-window layout, so it works on current Safari on iOS, Chrome on Android, and current desktop Chromium, Firefox, and Safari releases. Full-screen is optional: it must be requested from a tap/click and browser support varies. Rotation is measured from the viewport; Screen Orientation locking is not required and is not relied upon.
+The core path uses WebSockets, Canvas, first-party cookies, and full-window layout, so it works on current Safari on iOS, Chrome on Android, and current desktop Chromium, Firefox, and Safari releases. Full-screen is optional: it must be requested from a tap/click and browser support varies. Rotation is measured from the viewport; Screen Orientation locking is not required and is not relied upon.
 
 The current calibration is intentionally manual/semi-manual. It does not request camera, microphone, motion, or location permissions. Camera-based calibration is a future extension and would require HTTPS and an explicit browser prompt; local HTTP is sufficient for the implemented path on a trusted local network.
 
@@ -82,9 +85,11 @@ Backgrounded mobile browsers may pause rendering and networking. When a display 
 
 ## Security and privacy
 
-- The room’s public code is an invitation, not authorization. A random 256-bit owner token is kept in the creating browser’s session storage and is required for layout and playback changes.
-- The local return target stores only the six-character invitation code. It is removed when the browser explicitly leaves the room or when the room has expired; it never contains the owner token.
-- Socket payloads are validated with strict schemas; controller requests and clock pings are rate-limited.
+- A room’s six-character code creates only a pending request. The controller must match a separate four-digit code and explicitly approve the screen.
+- QR invitations contain a random 256-bit token in the URL fragment, expire after two minutes, work once, and are removed from browser history before exchange.
+- Controller and screen credentials are opaque server-side sessions. The browser receives them only as `HttpOnly`, `SameSite=Strict` cookies; production cookies also use `Secure` and the `__Host-` prefix.
+- Controller authority is derived from the authenticated Socket.IO handshake, never from an action payload or a public room identifier.
+- HTTP and Socket.IO handshakes require an exact allowed origin. Socket payloads are schema-validated; room creation, joining, invitations, controller actions, and clock pings are rate-limited.
 - Images stay in the room’s memory only, accept PNG/JPEG/WebP data URLs only, and are limited to 2 MB before encoding. Rooms are not persisted and are removed after 15 minutes empty or 8 hours total age.
 - The project executes no user-provided code and uses no `eval`.
 - Use HTTPS for any public deployment. A public reverse proxy or tunnel must forward WebSocket upgrades; set `VITE_PUBLIC_URL` to its HTTPS origin so QR links are correct. The included [named Cloudflare Tunnel guide](docs/CLOUDFLARE_TUNNEL.md) uses `mosaic.a-vernalis.com`.
@@ -101,7 +106,7 @@ npm test
 npm run build
 ```
 
-`npm test` covers the coordinate transforms and an end-to-end Socket.IO room flow, including owner protection and reconnect identity. The GitHub Actions workflow runs the same checks for pushes and pull requests.
+`npm test` covers coordinate transforms, cookie serialization and origin policy, single-use invitation exchange, pending approval, controller authorization, screen reconnect/removal, demo-room isolation, and request limiting. The GitHub Actions workflow runs the same checks for pushes and pull requests.
 
 ## Project layout
 

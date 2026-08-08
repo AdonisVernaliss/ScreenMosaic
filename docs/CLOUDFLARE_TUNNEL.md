@@ -6,7 +6,7 @@ Use a named Cloudflare Tunnel to give the installation a stable HTTPS address:
 https://mosaic.a-vernalis.com  →  Cloudflare Tunnel  →  http://127.0.0.1:3000
 ```
 
-Unlike a Quick Tunnel, a named tunnel keeps the same hostname. That makes it suitable for printed QR codes and returning to an existing mosaic room. The tunnel and certificate are managed by Cloudflare; the ScreenMosaic server still runs on the local host.
+Unlike a Quick Tunnel, a named tunnel keeps the same hostname. That makes it suitable for event material and for generating short-lived QR invitations from one canonical origin. The tunnel and certificate are managed by Cloudflare; the ScreenMosaic server still runs on the local host.
 
 ## One-time Cloudflare setup
 
@@ -37,6 +37,7 @@ Create a local `.env` file from `.env.example`, then set the public QR origin be
 ```dotenv
 VITE_PUBLIC_URL=https://mosaic.a-vernalis.com
 PORT=3000
+CLIENT_ORIGIN=https://mosaic.a-vernalis.com
 ```
 
 Start the local application and tunnel in separate terminals:
@@ -50,7 +51,7 @@ npm start
 cloudflared tunnel run screenmosaic
 ```
 
-Before sharing a QR code, open `https://mosaic.a-vernalis.com/health` on mobile data and confirm it returns `{"status":"ok"}`. Then create a room and scan its QR code from a phone. The QR link should begin with `https://mosaic.a-vernalis.com/`, never `localhost`, `127.0.0.1`, a LAN address, or a temporary `trycloudflare.com` URL.
+Before sharing the runtime, open `https://mosaic.a-vernalis.com/health` on mobile data and confirm it returns `{"status":"ok"}`. Then create a private room and scan its QR code from a phone. The QR link must begin with `https://mosaic.a-vernalis.com/#invite=`, never `localhost`, `127.0.0.1`, a LAN address, or a temporary `trycloudflare.com` URL. Confirm that the fragment disappears immediately, the phone shows a four-digit confirmation code, and no display state is sent until the controller approves it.
 
 ## Stop after the event
 

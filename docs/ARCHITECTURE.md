@@ -7,7 +7,7 @@ ScreenMosaic is a browser-first, local-rendered distributed canvas for a small g
 The resulting vertical path is deliberately narrow:
 
 1. a controller creates a short-lived room, optionally without joining as a display;
-2. nearby browsers join by link, QR code, or six-character code;
+2. nearby browsers submit a one-time link or six-character code and wait for controller approval;
 3. the controller manually places screen rectangles in a world plane;
 4. each browser maps that world back through its own inverse transform and draws only its visible fragment;
 5. scene starts are scheduled against server time and rendered locally.
@@ -70,8 +70,10 @@ All tiles can have different width, height, orientation, spacing, and rotation. 
 ```text
 React controller                    Express + Socket.IO                 display browser
 ----------------                    -------------------                 ---------------
-create / join     ────────────────> validates schema, creates room
-layout / scene    ────────────────> owner-token check, rate limit
+create room       ────────────────> internal room + cookie session
+one-time invite   <─────────────── short-lived fragment credential ──> exchange + pending cookie
+approve screen    ────────────────> activate device session ─────────> reconnect as display
+layout / scene    ────────────────> controller-session check, rate limit
                                     room state broadcast ─────────────> updates geometry
 time ping         ────────────────> server timestamp ─────────────────> clock estimate
                                                                             local Canvas frame
@@ -79,7 +81,9 @@ time ping         ────────────────> server times
 
 The room is intentionally in memory. It keeps only display metadata, a selected scene, an optional image data URL, and opaque socket association. It is removed after 15 minutes with no connected screens or after eight hours from creation.
 
-Each browser also keeps its most recent six-character room code locally so returning to the root address can rejoin the active room. This is convenience state only: the code is an invitation, not authority, and the controller token remains in `sessionStorage`. An explicit **Leave** action removes the remembered code. A controller that starts without a screen reconnects using its owner token and remains controller-only.
+Public room codes and internal room identifiers have separate purposes. A six-character code can create only a pending join request. The server associates controller and device sessions with an internal 128-bit room identifier that is never included in public state. Raw 256-bit session tokens are returned only in `HttpOnly` cookies and are stored server-side only as SHA-256 digests. An explicit **Leave** action revokes the selected session and expires its cookie. A controller that starts without a screen resumes as controller-only.
+
+QR invitations are separate 256-bit credentials. The controller receives one for display, but it is placed in the URL fragment so it is not sent in the initial HTTP request. The client removes the fragment from browser history before exchanging it. The server stores only its digest, accepts it once, expires it after two minutes, and creates a pending device rather than an active display. A four-digit code lets both sides confirm which physical browser is being approved. Pending requests expire after five minutes so abandoned browsers cannot exhaust a room's screen queue.
 
 ## Mobile browser constraints
 
@@ -94,16 +98,19 @@ Each browser also keeps its most recent six-character room code locally so retur
 
 ### Implemented
 
-- A 256-bit random owner token gates every layout and scene command. It is returned only by room creation and kept in `sessionStorage` of the controller browser.
-- Public state intentionally excludes socket IDs and the owner token.
+- Opaque 256-bit controller and device sessions are set as `HttpOnly`, `SameSite=Strict` cookies. HTTPS sessions additionally use `Secure` and `__Host-` cookie names.
+- The server derives controller authority from the Socket.IO handshake cookie and socket context. Controller action payloads contain no bearer credential.
+- Public state intentionally excludes socket IDs, internal room IDs, session tokens, and invitation digests.
+- A six-character room code creates only a pending request; a short-lived QR credential works once and also creates only a pending request. Generating a replacement invalidates the previous QR credential.
+- The controller receives a separate four-digit confirmation code and must explicitly approve or deny each pending browser.
 - Zod checks every client payload, including viewport bounds, room-code alphabet, rotations, and image data type/length.
-- Per-socket event windows limit create, join, layout, scene, and time-ping burst rates.
+- Exact-origin validation covers JSON endpoints and Socket.IO handshakes. Shared IP/key windows limit room creation and joins; per-socket windows limit invitations, layout, scene, approval, and clock bursts.
 - Images are limited to accepted base64 data URLs and 2 MB source file size in the interface; rooms are memory-only and cleaned up.
 - Standard response headers remove the Express signature, prevent MIME sniffing, constrain referrer information, and isolate the top-level browsing context.
 
 ### Deployment responsibility
 
-The reference server is a single process. Place it behind HTTPS for public access, set a real `VITE_PUBLIC_URL` for invitation QR codes, preserve WebSocket upgrade headers in the proxy, and use a shared room store before horizontally scaling. The owner token is bearer authorization: a controller should not share its browser URL with `mode=controller`, and QR invitations deliberately omit it.
+The reference server is a single process. Place it behind HTTPS for public access, set a real `VITE_PUBLIC_URL` for invitation QR codes, restrict `CLIENT_ORIGIN` to trusted exact origins, and preserve WebSocket upgrade headers in the proxy. Cookies and rooms are memory-backed, so a process restart expires every active session. Before horizontally scaling, move room/session/rate-limit state to a shared backend and add the Socket.IO adapter; sticky routing alone does not make the in-memory authority model consistent.
 
 ## Deferred work
 

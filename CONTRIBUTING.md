@@ -28,7 +28,7 @@ npm run build
 ## Engineering expectations
 
 - Keep all socket payloads schema-validated in `src/shared/protocol.ts`.
-- Do not expose or log the owner token.
+- Do not expose or log raw controller, screen-session, or invitation tokens.
 - Add geometry tests for any change to local/world transforms.
 - Preserve the local-rendering model: scenes are state plus time, not a video feed.
 - Test the display mode on a narrow viewport whenever changing its interface.
