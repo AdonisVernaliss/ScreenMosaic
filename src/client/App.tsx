@@ -3,28 +3,34 @@ import { io, type Socket } from 'socket.io-client';
 import type {
   Ack,
   ClientEvents,
-  OwnerRoomState,
+  ControllerRoomState,
+  InviteState,
+  PendingDeviceSummary,
   PublicRoomState,
+  RoomMode,
   ScreenIdentify,
   ScreenRemoved,
   SceneName,
   ServerEvents,
+  SessionResumeState,
   TileLayout
 } from '../shared/protocol';
 import { LayoutEditor } from './LayoutEditor';
 import { MosaicCanvas } from './MosaicCanvas';
 import { QRPanel } from './QRPanel';
-import { getDeviceId, publicRoomUrl, readViewport } from './device';
+import { readViewport } from './device';
+import { postSession } from './session-api';
 import { request } from './socket-request';
-import { LAST_ROOM_STORAGE_KEY, roomCodeToResume } from './session-state';
+import { inviteTokenFromHash, publicInviteUrl } from './session-state';
 import { useClockSync } from './use-clock-sync';
 
 type MosaicSocket = Socket<ServerEvents, ClientEvents>;
-type Mode = 'home' | 'controller' | 'display';
+type Mode = 'home' | 'pending' | 'controller' | 'display';
 
-interface ActiveSession {
-  code: string;
-  ownerToken: string | null;
+interface PendingBootstrap {
+  status: 'pending';
+  pairingCode: string;
+  expiresAt: number;
 }
 
 interface RuntimeFullscreenDocument {
@@ -33,97 +39,137 @@ interface RuntimeFullscreenDocument {
   exitFullscreen?: () => Promise<void>;
 }
 
-const ownerStorageKey = (code: string) => `screenmosaic.owner.${code}`;
-
 export function App() {
   const socket = useMemo<MosaicSocket>(
     () => io({ autoConnect: false, transports: ['websocket', 'polling'] }),
     []
   );
-  const deviceId = useMemo(getDeviceId, []);
-  const initialCode = useMemo(
-    () =>
-      roomCodeToResume(
-        window.location.search,
-        window.localStorage.getItem(LAST_ROOM_STORAGE_KEY)
-      ) ?? '',
-    []
-  );
+  const initialInvite = useMemo(() => {
+    const token = inviteTokenFromHash(window.location.hash);
+    if (token) window.history.replaceState({}, '', '/');
+    return token;
+  }, []);
   const [room, setRoom] = useState<PublicRoomState | null>(null);
-  const [mode, setMode] = useState<Mode>(initialCode ? 'display' : 'home');
+  const [mode, setMode] = useState<Mode>(initialInvite ? 'pending' : 'home');
+  const [roomMode, setRoomMode] = useState<RoomMode>('private');
+  const [pendingDevices, setPendingDevices] = useState<PendingDeviceSummary[]>([]);
+  const [pairingCode, setPairingCode] = useState<string | null>(null);
+  const [pendingExpiresAt, setPendingExpiresAt] = useState<number | null>(null);
+  const [deviceId, setDeviceId] = useState<string | null>(null);
+  const [controllerAuthorized, setControllerAuthorized] = useState(false);
+  const [invite, setInvite] = useState<InviteState | null>(null);
   const [connection, setConnection] = useState<'connecting' | 'connected' | 'offline'>(
     'connecting'
   );
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [joinCode, setJoinCode] = useState(initialCode);
+  const [joinCode, setJoinCode] = useState('');
   const [identifyNotice, setIdentifyNotice] = useState<ScreenIdentify | null>(null);
-  const sessionRef = useRef<ActiveSession | null>(null);
-  const pendingJoinRef = useRef(initialCode);
-  const modeRef = useRef<Mode>(initialCode ? 'display' : 'home');
+  const modeRef = useRef<Mode>(initialInvite ? 'pending' : 'home');
+  const controllerRef = useRef(false);
+  const deviceIdRef = useRef<string | null>(null);
+  const resumePreferenceRef = useRef<'controller' | 'display'>('display');
+  const bootstrapRef = useRef<Promise<PendingBootstrap | null> | null>(null);
   const identifyTimer = useRef<number | null>(null);
   const clockOffset = useClockSync(socket, room !== null);
 
   useEffect(() => {
     modeRef.current = mode;
   }, [mode]);
+  useEffect(() => {
+    controllerRef.current = controllerAuthorized;
+  }, [controllerAuthorized]);
+  useEffect(() => {
+    deviceIdRef.current = deviceId;
+  }, [deviceId]);
 
-  const joinSession = useCallback(
-    async (code: string, preserveMode = false) => {
-      const normalized = code.trim().toUpperCase();
-      if (!normalized) return;
-      setBusy(true);
-      setError(null);
+  const applySession = useCallback((state: SessionResumeState) => {
+    if (state.role === 'controller') {
+      modeRef.current = 'controller';
+      controllerRef.current = true;
+      deviceIdRef.current = state.deviceId;
+      setControllerAuthorized(true);
+      setDeviceId(state.deviceId);
+      setRoom(state.room);
+      setRoomMode(state.room.mode);
+      setPendingDevices(state.room.pendingDevices);
+      setPairingCode(null);
+      setPendingExpiresAt(null);
+      setMode('controller');
+      window.history.replaceState({}, '', '/?mode=controller');
+      return;
+    }
+    controllerRef.current = false;
+    setControllerAuthorized(false);
+    setPendingDevices([]);
+    setInvite(null);
+    if (state.role === 'display') {
+      modeRef.current = 'display';
+      deviceIdRef.current = state.deviceId;
+      setDeviceId(state.deviceId);
+      setRoom(state.room);
+      setPairingCode(null);
+      setPendingExpiresAt(null);
+      setMode('display');
+      window.history.replaceState({}, '', '/');
+      return;
+    }
+    deviceIdRef.current = null;
+    modeRef.current = 'pending';
+    setDeviceId(null);
+    setRoom(null);
+    setPairingCode(state.pairingCode);
+    setPendingExpiresAt(state.expiresAt);
+    setMode('pending');
+    window.history.replaceState({}, '', '/');
+  }, []);
+
+  const resumeSession = useCallback(
+    async (prefer: 'controller' | 'display', quiet = false) => {
       try {
-        const state = await request<PublicRoomState>((ack) =>
-          socket.emit(
-            'session:join',
-            {
-              code: normalized,
-              deviceId,
-              viewport: readViewport(),
-              ownerToken: window.sessionStorage.getItem(ownerStorageKey(normalized)) ?? undefined
-            },
-            ack
-          )
+        const state = await request<SessionResumeState>((ack) =>
+          socket.emit('session:resume', { prefer, viewport: readViewport() }, ack)
         );
-        const ownerToken = window.sessionStorage.getItem(ownerStorageKey(state.code));
-        const nextMode: Mode =
-          ownerToken && (!preserveMode || modeRef.current === 'controller')
-            ? 'controller'
-            : 'display';
-        sessionRef.current = { code: state.code, ownerToken };
-        pendingJoinRef.current = '';
-        window.localStorage.setItem(LAST_ROOM_STORAGE_KEY, state.code);
-        setRoom(state);
-        setMode(nextMode);
-        window.history.replaceState(
-          {},
-          '',
-          `/?room=${encodeURIComponent(state.code)}${nextMode === 'controller' ? '&mode=controller' : ''}`
-        );
+        applySession(state);
       } catch (reason) {
-        setError(reason instanceof Error ? reason.message : 'Could not join this mosaic.');
-        pendingJoinRef.current = '';
-        if (window.localStorage.getItem(LAST_ROOM_STORAGE_KEY) === normalized)
-          window.localStorage.removeItem(LAST_ROOM_STORAGE_KEY);
-        if (!sessionRef.current) setMode('home');
-      } finally {
-        setBusy(false);
+        if (!quiet) setError(messageFrom(reason, 'Could not restore this session.'));
+        if (modeRef.current !== 'home' && modeRef.current !== 'pending') {
+          modeRef.current = 'home';
+          setRoom(null);
+          setDeviceId(null);
+          setControllerAuthorized(false);
+          setMode('home');
+        }
       }
     },
-    [deviceId, socket]
+    [applySession, socket]
+  );
+
+  const reconnectAndResume = useCallback(
+    (prefer: 'controller' | 'display') => {
+      resumePreferenceRef.current = prefer;
+      setConnection('connecting');
+      socket.disconnect();
+      socket.connect();
+    },
+    [socket]
   );
 
   useEffect(() => {
     const onConnect = () => {
       setConnection('connected');
-      const code = sessionRef.current?.code ?? pendingJoinRef.current;
-      if (code) void joinSession(code, Boolean(sessionRef.current?.ownerToken));
+      void resumeSession(resumePreferenceRef.current, modeRef.current === 'home');
     };
     const onDisconnect = () => setConnection('offline');
     const onState = (next: PublicRoomState) => setRoom(next);
+    const onControllerState = (next: ControllerRoomState) => {
+      if (!controllerRef.current) return;
+      setRoom(next);
+      setRoomMode(next.mode);
+      setPendingDevices(next.pendingDevices);
+    };
     const onError = (message: string) => setError(message);
+    const onInviteConsumed = () => setInvite(null);
     const onIdentify = (notice: ScreenIdentify) => {
       if (identifyTimer.current) window.clearTimeout(identifyTimer.current);
       setIdentifyNotice(notice);
@@ -133,38 +179,131 @@ export function App() {
       );
     };
     const onScreenRemoved = (notice: ScreenRemoved) => {
-      if (notice.deviceId !== deviceId || sessionRef.current?.ownerToken) return;
-      window.localStorage.removeItem(LAST_ROOM_STORAGE_KEY);
-      sessionRef.current = null;
-      pendingJoinRef.current = '';
+      if (notice.deviceId !== deviceIdRef.current) return;
+      deviceIdRef.current = null;
+      setDeviceId(null);
       setIdentifyNotice(null);
-      setRoom(null);
+      if (controllerRef.current) {
+        modeRef.current = 'controller';
+        setMode('controller');
+      } else {
+        modeRef.current = 'home';
+        setRoom(null);
+        setMode('home');
+        reconnectAndResume('display');
+      }
+    };
+    const onScreenApproved = () => reconnectAndResume('display');
+    const onScreenDenied = () => {
+      modeRef.current = 'home';
+      setPairingCode(null);
+      setPendingExpiresAt(null);
       setMode('home');
-      window.history.replaceState({}, '', '/');
-      socket.disconnect();
-      socket.connect();
+      setError('The controller declined this screen.');
+      void postSession('/api/sessions/leave', { role: 'device' }).finally(() =>
+        reconnectAndResume('display')
+      );
     };
     socket.on('connect', onConnect);
     socket.on('disconnect', onDisconnect);
     socket.on('room:state', onState);
+    socket.on('controller:state', onControllerState);
     socket.on('room:error', onError);
+    socket.on('invite:consumed', onInviteConsumed);
     socket.on('screen:identify', onIdentify);
     socket.on('screen:removed', onScreenRemoved);
-    socket.connect();
+    socket.on('screen:approved', onScreenApproved);
+    socket.on('screen:denied', onScreenDenied);
+
+    let active = true;
+    const start = async () => {
+      try {
+        if (!bootstrapRef.current)
+          bootstrapRef.current = initialInvite
+            ? postSession<PendingBootstrap>('/api/invites/exchange', {
+                token: initialInvite,
+                viewport: readViewport()
+              })
+            : Promise.resolve(null);
+        const pending = await bootstrapRef.current;
+        if (!active) return;
+        if (pending) {
+          modeRef.current = 'pending';
+          setPairingCode(pending.pairingCode);
+          setPendingExpiresAt(pending.expiresAt);
+          setMode('pending');
+        }
+      } catch (reason) {
+        if (active) {
+          modeRef.current = 'home';
+          setMode('home');
+          setError(messageFrom(reason, 'Could not use this invitation.'));
+        }
+      } finally {
+        if (active) socket.connect();
+      }
+    };
+    void start();
     return () => {
+      active = false;
       socket.off('connect', onConnect);
       socket.off('disconnect', onDisconnect);
       socket.off('room:state', onState);
+      socket.off('controller:state', onControllerState);
       socket.off('room:error', onError);
+      socket.off('invite:consumed', onInviteConsumed);
       socket.off('screen:identify', onIdentify);
       socket.off('screen:removed', onScreenRemoved);
+      socket.off('screen:approved', onScreenApproved);
+      socket.off('screen:denied', onScreenDenied);
       if (identifyTimer.current) window.clearTimeout(identifyTimer.current);
       socket.disconnect();
     };
-  }, [deviceId, joinSession, socket]);
+  }, [initialInvite, reconnectAndResume, resumeSession, socket]);
+
+  const createInvite = useCallback(async () => {
+    try {
+      const next = await request<InviteState>((ack) => socket.emit('invite:create', {}, ack));
+      setInvite(next);
+    } catch (reason) {
+      setError(messageFrom(reason, 'Could not create an invitation.'));
+    }
+  }, [socket]);
 
   useEffect(() => {
-    if (!room?.devices.some((device) => device.id === deviceId) || !socket.connected) return;
+    if (controllerAuthorized && connection === 'connected' && !invite) void createInvite();
+  }, [connection, controllerAuthorized, createInvite, invite]);
+
+  useEffect(() => {
+    if (!invite) return;
+    const timer = window.setTimeout(
+      () => setInvite(null),
+      Math.max(0, invite.expiresAt - Date.now())
+    );
+    return () => window.clearTimeout(timer);
+  }, [invite]);
+
+  useEffect(() => {
+    if (mode !== 'pending' || !pendingExpiresAt) return;
+    const timer = window.setTimeout(
+      () => {
+        modeRef.current = 'home';
+        setMode('home');
+        setPairingCode(null);
+        setPendingExpiresAt(null);
+        setError('This screen request expired. Request a new invitation or pairing code.');
+        void postSession('/api/sessions/leave', { role: 'device' }).finally(() =>
+          reconnectAndResume('display')
+        );
+      },
+      Math.max(0, pendingExpiresAt - Date.now())
+    );
+    return () => window.clearTimeout(timer);
+  }, [mode, pendingExpiresAt, reconnectAndResume]);
+
+  useEffect(() => {
+    if (!deviceId || !room?.devices.some((device) => device.id === deviceId) || !socket.connected)
+      return;
     let timer = 0;
     const publishViewport = () => {
       window.clearTimeout(timer);
@@ -182,49 +321,58 @@ export function App() {
     };
   }, [deviceId, room, socket]);
 
-  const createSession = async (joinAsDisplay: boolean) => {
-    if (!socket.connected)
-      return setError('Connecting to the session server… please try again in a moment.');
+  const createSession = async (nextMode: RoomMode, joinAsDisplay: boolean) => {
     setBusy(true);
     setError(null);
     try {
-      const state = await request<OwnerRoomState>((ack) =>
-        socket.emit('session:create', { deviceId, viewport: readViewport(), joinAsDisplay }, ack)
-      );
-      window.sessionStorage.setItem(ownerStorageKey(state.code), state.ownerToken);
-      window.localStorage.setItem(LAST_ROOM_STORAGE_KEY, state.code);
-      sessionRef.current = { code: state.code, ownerToken: state.ownerToken };
-      setRoom(state);
-      setMode('controller');
-      window.history.replaceState(
-        {},
-        '',
-        `/?room=${encodeURIComponent(state.code)}&mode=controller`
-      );
+      await postSession<ControllerRoomState>('/api/rooms', {
+        mode: nextMode,
+        viewport: readViewport(),
+        joinAsDisplay
+      });
+      reconnectAndResume('controller');
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : 'Could not create a mosaic.');
+      setError(messageFrom(reason, 'Could not create a mosaic.'));
     } finally {
       setBusy(false);
     }
   };
 
-  const ownerToken = sessionRef.current?.ownerToken;
-  const owner = Boolean(room && ownerToken);
-  const invokeOwner = async (dispatch: (token: string, ack: Ack<PublicRoomState>) => void) => {
-    if (!ownerToken) return setError('This device is not the controller.');
+  const joinSession = async (code: string) => {
+    const normalized = code.trim().toUpperCase();
+    if (!normalized) return;
+    setBusy(true);
     setError(null);
     try {
-      const state = await request<PublicRoomState>((ack) => dispatch(ownerToken, ack));
+      const pending = await postSession<PendingBootstrap>('/api/join-requests', {
+        code: normalized,
+        viewport: readViewport()
+      });
+      setPairingCode(pending.pairingCode);
+      setPendingExpiresAt(pending.expiresAt);
+      modeRef.current = 'pending';
+      setMode('pending');
+      reconnectAndResume('display');
+    } catch (reason) {
+      setError(messageFrom(reason, 'Could not request access to this mosaic.'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const invokeOwner = async (dispatch: (ack: Ack<PublicRoomState>) => void) => {
+    if (!controllerAuthorized) return setError('This device is not the controller.');
+    setError(null);
+    try {
+      const state = await request<PublicRoomState>((ack) => dispatch(ack));
       setRoom(state);
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : 'The controller request failed.');
+      setError(messageFrom(reason, 'The controller request failed.'));
     }
   };
 
   const updateLayout = (device: string, layout: TileLayout) =>
-    void invokeOwner((token, ack) =>
-      socket.emit('layout:set', { ownerToken: token, deviceId: device, layout }, ack)
-    );
+    void invokeOwner((ack) => socket.emit('layout:set', { deviceId: device, layout }, ack));
   const arrange = (kind: 'row' | 'grid') => {
     if (!room) return;
     const gap = 24;
@@ -244,41 +392,60 @@ export function App() {
       rowHeight = Math.max(rowHeight, layout.height);
       return { deviceId: device.id, layout };
     });
-    void invokeOwner((token, ack) =>
-      socket.emit('layouts:set', { ownerToken: token, layouts }, ack)
-    );
+    void invokeOwner((ack) => socket.emit('layouts:set', { layouts }, ack));
   };
   const setScene = (name: SceneName, imageDataUrl?: string | null) =>
-    void invokeOwner((token, ack) =>
-      socket.emit('scene:set', { ownerToken: token, name, imageDataUrl }, ack)
-    );
+    void invokeOwner((ack) => socket.emit('scene:set', { name, imageDataUrl }, ack));
   const setRunning = (running: boolean) =>
-    void invokeOwner((token, ack) =>
-      socket.emit('scene:running', { ownerToken: token, running }, ack)
-    );
+    void invokeOwner((ack) => socket.emit('scene:running', { running }, ack));
   const identifyScreen = (deviceId: string) =>
-    void invokeOwner((token, ack) =>
-      socket.emit('screen:identify', { ownerToken: token, deviceId }, ack)
-    );
+    void invokeOwner((ack) => socket.emit('screen:identify', { deviceId }, ack));
   const removeScreen = (deviceId: string) =>
-    void invokeOwner((token, ack) =>
-      socket.emit('screen:remove', { ownerToken: token, deviceId }, ack)
-    );
-  const showDisplay = () => {
-    setMode('display');
-    if (room) window.history.replaceState({}, '', `/?room=${encodeURIComponent(room.code)}`);
+    void invokeOwner((ack) => socket.emit('screen:remove', { deviceId }, ack));
+  const approveScreen = (pendingId: string) =>
+    void invokeControllerState((ack) => socket.emit('screen:approve', { pendingId }, ack));
+  const denyScreen = (pendingId: string) =>
+    void invokeControllerState((ack) => socket.emit('screen:deny', { pendingId }, ack));
+  const invokeControllerState = async (dispatch: (ack: Ack<ControllerRoomState>) => void) => {
+    if (!controllerAuthorized) return setError('This device is not the controller.');
+    setError(null);
+    try {
+      const state = await request<ControllerRoomState>((ack) => dispatch(ack));
+      setRoom(state);
+      setRoomMode(state.mode);
+      setPendingDevices(state.pendingDevices);
+    } catch (reason) {
+      setError(messageFrom(reason, 'The controller request failed.'));
+    }
   };
-  const leaveSession = () => {
-    window.localStorage.removeItem(LAST_ROOM_STORAGE_KEY);
-    sessionRef.current = null;
-    pendingJoinRef.current = '';
+  const showDisplay = () => {
+    if (!deviceId) return setError('This controller is not registered as a display.');
+    modeRef.current = 'display';
+    setMode('display');
+    window.history.replaceState({}, '', '/');
+  };
+  const leaveSession = async () => {
+    const roles: Array<'controller' | 'device'> = [];
+    if (controllerRef.current) roles.push('controller');
+    if (deviceIdRef.current || modeRef.current === 'pending') roles.push('device');
+    await Promise.all(
+      roles.map((role) => postSession('/api/sessions/leave', { role }).catch(() => undefined))
+    );
+    controllerRef.current = false;
+    deviceIdRef.current = null;
     setIdentifyNotice(null);
     setError(null);
     setRoom(null);
+    setDeviceId(null);
+    setControllerAuthorized(false);
+    setPairingCode(null);
+    setPendingExpiresAt(null);
+    setPendingDevices([]);
+    setInvite(null);
+    modeRef.current = 'home';
     setMode('home');
     window.history.replaceState({}, '', '/');
-    socket.disconnect();
-    socket.connect();
+    reconnectAndResume('display');
   };
   const chooseImage = (file: File | undefined) => {
     if (!file) return;
@@ -294,6 +461,17 @@ export function App() {
     reader.readAsDataURL(file);
   };
 
+  if (mode === 'pending') {
+    return (
+      <Pending
+        connection={connection}
+        error={error}
+        pairingCode={pairingCode}
+        onLeave={() => void leaveSession()}
+      />
+    );
+  }
+
   if (!room || mode === 'home') {
     return (
       <Home
@@ -301,14 +479,15 @@ export function App() {
         connection={connection}
         error={error}
         joinCode={joinCode}
-        onCreate={(joinAsDisplay) => void createSession(joinAsDisplay)}
+        onCreate={(nextMode, joinAsDisplay) => void createSession(nextMode, joinAsDisplay)}
         onJoin={() => void joinSession(joinCode)}
         onJoinCode={setJoinCode}
       />
     );
   }
 
-  if (mode === 'display' || !owner) {
+  if (mode === 'display' || !controllerAuthorized) {
+    if (!deviceId) return null;
     return (
       <Display
         room={room}
@@ -316,7 +495,7 @@ export function App() {
         clockOffset={clockOffset}
         connection={connection}
         identifyNotice={identifyNotice}
-        onLeave={leaveSession}
+        onLeave={() => void leaveSession()}
       />
     );
   }
@@ -325,6 +504,9 @@ export function App() {
     <Controller
       room={room}
       deviceId={deviceId}
+      roomMode={roomMode}
+      pendingDevices={pendingDevices}
+      invite={invite}
       clockOffset={clockOffset}
       connection={connection}
       error={error}
@@ -335,9 +517,16 @@ export function App() {
       onImage={chooseImage}
       onIdentify={identifyScreen}
       onRemove={removeScreen}
+      onApprove={approveScreen}
+      onDeny={denyScreen}
+      onRefreshInvite={() => void createInvite()}
       onDisplay={showDisplay}
     />
   );
+}
+
+function messageFrom(reason: unknown, fallback: string): string {
+  return reason instanceof Error ? reason.message : fallback;
 }
 
 function Home({
@@ -353,7 +542,7 @@ function Home({
   connection: string;
   error: string | null;
   joinCode: string;
-  onCreate: (joinAsDisplay: boolean) => void;
+  onCreate: (mode: RoomMode, joinAsDisplay: boolean) => void;
   onJoin: () => void;
   onJoinCode: (value: string) => void;
 }) {
@@ -383,9 +572,17 @@ function Home({
           <button
             className="primary"
             disabled={busy || connection !== 'connected'}
-            onClick={() => onCreate(joinAsDisplay)}
+            onClick={() => onCreate('private', joinAsDisplay)}
           >
-            Create controller room <span>↗</span>
+            Create private event room <span>↗</span>
+          </button>
+          <button
+            className="secondary demo-room"
+            disabled={busy || connection !== 'connected'}
+            type="button"
+            onClick={() => onCreate('demo', true)}
+          >
+            Start isolated demo
           </button>
           <label className="participation-choice">
             <input
@@ -409,7 +606,7 @@ function Home({
               onJoin();
             }}
           >
-            <label htmlFor="room-code">Six-character code</label>
+            <label htmlFor="room-code">Six-character pairing code</label>
             <div className="join-row">
               <input
                 id="room-code"
@@ -417,11 +614,11 @@ function Home({
                 maxLength={6}
                 placeholder="AB12CD"
                 onChange={(event) =>
-                  onJoinCode(event.target.value.toUpperCase().replace(/[^A-Z0-9]/g, ''))
+                  onJoinCode(event.target.value.toUpperCase().replace(/[^A-HJ-NP-Z2-9]/g, ''))
                 }
               />
               <button className="secondary" disabled={busy || joinCode.length !== 6}>
-                Join
+                Request access
               </button>
             </div>
           </form>
@@ -448,6 +645,44 @@ function Home({
           <span>Perform</span>
           <p>Every browser renders its own cropped piece of one world.</p>
         </div>
+      </section>
+    </main>
+  );
+}
+
+function Pending({
+  connection,
+  error,
+  pairingCode,
+  onLeave
+}: {
+  connection: string;
+  error: string | null;
+  pairingCode: string | null;
+  onLeave: () => void;
+}) {
+  return (
+    <main className="landing pending-landing">
+      <nav className="brand">
+        <span className="brand-mark">SM</span>
+        <span>ScreenMosaic</span>
+        <span className={`connection ${connection}`}>{connection}</span>
+      </nav>
+      <section className="pending-card">
+        <span className="eyebrow">Screen approval</span>
+        <h1>{pairingCode ?? '····'}</h1>
+        <p>
+          Match this code in the controller before accepting the screen. This browser will connect
+          automatically after approval. Unapproved requests expire after five minutes.
+        </p>
+        {error && (
+          <p className="error" role="alert">
+            {error}
+          </p>
+        )}
+        <button className="secondary" type="button" onClick={onLeave}>
+          Cancel request
+        </button>
       </section>
     </main>
   );
@@ -562,6 +797,9 @@ function Display({
 function Controller({
   room,
   deviceId,
+  roomMode,
+  pendingDevices,
+  invite,
   clockOffset,
   connection,
   error,
@@ -572,10 +810,16 @@ function Controller({
   onImage,
   onIdentify,
   onRemove,
+  onApprove,
+  onDeny,
+  onRefreshInvite,
   onDisplay
 }: {
   room: PublicRoomState;
-  deviceId: string;
+  deviceId: string | null;
+  roomMode: RoomMode;
+  pendingDevices: PendingDeviceSummary[];
+  invite: InviteState | null;
   clockOffset: number;
   connection: string;
   error: string | null;
@@ -586,10 +830,16 @@ function Controller({
   onImage: (file: File | undefined) => void;
   onIdentify: (deviceId: string) => void;
   onRemove: (deviceId: string) => void;
+  onApprove: (pendingId: string) => void;
+  onDeny: (pendingId: string) => void;
+  onRefreshInvite: () => void;
   onDisplay: () => void;
 }) {
-  const inviteUrl = publicRoomUrl(room.code);
-  const invitationHost = new URL(inviteUrl).hostname;
+  const configuredPublicUrl = import.meta.env.VITE_PUBLIC_URL?.trim();
+  const inviteUrl = invite
+    ? publicInviteUrl(invite.token, configuredPublicUrl || window.location.origin)
+    : null;
+  const invitationHost = inviteUrl ? new URL(inviteUrl).hostname : '';
   const invitationIsLocal = ['localhost', '127.0.0.1', '[::1]'].includes(invitationHost);
   return (
     <main className="controller">
@@ -600,8 +850,9 @@ function Controller({
         </div>
         <div className="controller-meta">
           <span className={`connection ${connection}`}>{connection}</span>
+          <span className="code-chip">{roomMode}</span>
           <span className="code-chip">{room.code}</span>
-          <button className="ghost" onClick={onDisplay}>
+          <button className="ghost" disabled={!deviceId} onClick={onDisplay}>
             This screen → display
           </button>
         </div>
@@ -618,12 +869,18 @@ function Controller({
             </span>
           </div>
           <div className="preview-frame">
-            <MosaicCanvas
-              room={room}
-              deviceId={deviceId}
-              clockOffset={clockOffset}
-              className="preview-canvas"
-            />
+            {deviceId ? (
+              <MosaicCanvas
+                room={room}
+                deviceId={deviceId}
+                clockOffset={clockOffset}
+                className="preview-canvas"
+              />
+            ) : (
+              <div className="preview-empty">
+                Join this controller as a screen to preview its crop.
+              </div>
+            )}
           </div>
           <div className="scene-picker">
             <span className="eyebrow">Scene</span>
@@ -663,16 +920,52 @@ function Controller({
           )}
         </section>
         <aside className="invite-column">
-          <QRPanel url={inviteUrl} />
+          {inviteUrl ? (
+            <QRPanel url={inviteUrl} />
+          ) : (
+            <div className="invite-loading">Preparing a one-time invitation…</div>
+          )}
           <div className="url-copy">
-            <span className="eyebrow">Invitation link</span>
-            <code>{inviteUrl}</code>
+            <span className="eyebrow">One-time invitation</span>
+            {inviteUrl && <code>{inviteUrl}</code>}
             <p>
               {invitationIsLocal
                 ? 'This address opens only on this device. For phones, set VITE_PUBLIC_URL to the named public address before building.'
-                : 'Scan the QR code or open this link on nearby screens. The code never grants controller access.'}
+                : 'Expires after two minutes or one use. The fragment is removed before the screen connects.'}
             </p>
+            <button className="ghost invite-refresh" type="button" onClick={onRefreshInvite}>
+              Replace invitation
+            </button>
           </div>
+          {pendingDevices.length > 0 && (
+            <div className="pending-list">
+              <span className="eyebrow">Awaiting approval</span>
+              {pendingDevices.map((pending) => (
+                <div className="pending-row" key={pending.id}>
+                  <span>
+                    <strong>{pending.pairingCode}</strong>
+                    <small>{pending.source === 'code' ? 'Pairing code' : 'Invitation'}</small>
+                  </span>
+                  <span className="device-actions">
+                    <button
+                      className="device-identify"
+                      type="button"
+                      onClick={() => onApprove(pending.id)}
+                    >
+                      Approve
+                    </button>
+                    <button
+                      className="device-remove"
+                      type="button"
+                      onClick={() => onDeny(pending.id)}
+                    >
+                      Deny
+                    </button>
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
           <div className="device-list">
             <span className="eyebrow">Screens</span>
             {room.devices.map((device) => (

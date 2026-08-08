@@ -1,10 +1,17 @@
-import { roomCodeSchema } from '../shared/protocol.js';
+import { opaqueTokenSchema } from '../shared/protocol.js';
 
-export const LAST_ROOM_STORAGE_KEY = 'screenmosaic.last-room';
+export function inviteTokenFromHash(hash: string): string | null {
+  if (!hash.startsWith('#')) return null;
 
-export function roomCodeToResume(search: string, storedRoom: string | null): string | null {
-  const explicit = roomCodeSchema.safeParse(new URLSearchParams(search).get('room') ?? '');
-  if (explicit.success) return explicit.data;
-  const remembered = roomCodeSchema.safeParse(storedRoom ?? '');
-  return remembered.success ? remembered.data : null;
+  const params = new URLSearchParams(hash.slice(1));
+  const keys = [...params.keys()];
+  if (keys.length !== 1 || keys[0] !== 'invite') return null;
+
+  const token = opaqueTokenSchema.safeParse(params.get('invite') ?? '');
+  return token.success ? token.data : null;
+}
+
+export function publicInviteUrl(token: string, origin: string): string {
+  const parsedToken = opaqueTokenSchema.parse(token);
+  return `${origin.trim().replace(/\/$/, '')}/#invite=${encodeURIComponent(parsedToken)}`;
 }

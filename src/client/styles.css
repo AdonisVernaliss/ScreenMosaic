@@ -123,6 +123,10 @@ p {
   width: 100%;
   margin-top: 18px;
 }
+.home-card .demo-room {
+  width: 100%;
+  margin-top: 9px;
+}
 .participation-choice {
   display: flex;
   grid-template-columns: none;
@@ -477,6 +481,17 @@ label {
   width: 100%;
   height: 100%;
 }
+.preview-empty,
+.invite-loading {
+  display: grid;
+  min-height: 100%;
+  place-items: center;
+  padding: 20px;
+  color: #81938b;
+  font-size: 12px;
+  line-height: 1.5;
+  text-align: center;
+}
 .scene-picker {
   padding-top: 18px;
   border-top: 1px solid rgba(216, 246, 228, 0.12);
@@ -555,10 +570,61 @@ label {
   font-size: 11px;
 }
 .url-copy,
+.pending-list,
 .device-list {
   margin-top: 23px;
   padding-top: 19px;
   border-top: 1px solid rgba(216, 246, 228, 0.12);
+}
+.invite-refresh {
+  margin-top: 12px;
+}
+.pending-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 10px;
+  padding: 10px;
+  border: 1px solid rgba(216, 246, 228, 0.13);
+  background: rgba(7, 16, 19, 0.42);
+}
+.pending-row > span:first-child {
+  display: grid;
+  gap: 2px;
+}
+.pending-row strong {
+  color: #c8f6a1;
+  font-size: 17px;
+  letter-spacing: 0.12em;
+}
+.pending-row small {
+  color: #71847b;
+  font-size: 10px;
+}
+.pending-landing {
+  min-height: 100vh;
+}
+.pending-card {
+  width: min(460px, calc(100% - 36px));
+  margin: clamp(90px, 18vh, 190px) auto 0;
+  padding: clamp(28px, 6vw, 52px);
+  border: 1px solid rgba(189, 234, 210, 0.14);
+  background: rgba(13, 31, 33, 0.72);
+  text-align: center;
+}
+.pending-card h1 {
+  margin: 20px 0 12px;
+  color: #c8f6a1;
+  font-family: Georgia, 'Times New Roman', serif;
+  font-size: clamp(58px, 15vw, 88px);
+  font-weight: 400;
+  letter-spacing: 0.08em;
+}
+.pending-card > p:not(.error) {
+  margin: 0 auto 25px;
+  color: #9bada5;
+  line-height: 1.65;
 }
 .url-copy code {
   display: block;
