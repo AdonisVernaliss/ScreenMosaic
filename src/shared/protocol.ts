@@ -60,13 +60,15 @@ export const ownerTokenSchema = z.string().regex(/^[a-f0-9]{64}$/);
 
 export const createSessionSchema = z.object({
   deviceId: deviceIdSchema,
-  viewport: viewportSchema
+  viewport: viewportSchema,
+  joinAsDisplay: z.boolean().default(true)
 });
 
 export const joinSessionSchema = z.object({
   code: roomCodeSchema,
   deviceId: deviceIdSchema,
-  viewport: viewportSchema
+  viewport: viewportSchema,
+  ownerToken: ownerTokenSchema.optional()
 });
 
 export const updateViewportSchema = z.object({
@@ -107,11 +109,17 @@ export const identifyScreenSchema = z.object({
   ownerToken: ownerTokenSchema,
   deviceId: deviceIdSchema
 });
+export const removeScreenSchema = z.object({
+  ownerToken: ownerTokenSchema,
+  deviceId: deviceIdSchema
+});
 export const screenIdentifySchema = z.object({
   deviceId: deviceIdSchema,
   expiresAt: z.number().finite().positive()
 });
 export type ScreenIdentify = z.infer<typeof screenIdentifySchema>;
+export const screenRemovedSchema = z.object({ deviceId: deviceIdSchema });
+export type ScreenRemoved = z.infer<typeof screenRemovedSchema>;
 
 export const timePingSchema = z.object({ sentAt: z.number().finite() });
 
@@ -119,6 +127,7 @@ export interface ServerEvents {
   'room:state': (state: PublicRoomState) => void;
   'room:error': (message: string) => void;
   'screen:identify': (notice: ScreenIdentify) => void;
+  'screen:removed': (notice: ScreenRemoved) => void;
 }
 
 export interface ClientEvents {
@@ -142,6 +151,7 @@ export interface ClientEvents {
     payload: z.infer<typeof identifyScreenSchema>,
     ack: Ack<PublicRoomState>
   ) => void;
+  'screen:remove': (payload: z.infer<typeof removeScreenSchema>, ack: Ack<PublicRoomState>) => void;
   'time:ping': (payload: z.infer<typeof timePingSchema>, ack: Ack<{ serverNow: number }>) => void;
 }
 

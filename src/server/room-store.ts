@@ -21,6 +21,7 @@ interface StoredDevice extends MosaicDevice {
 interface StoredRoom {
   code: string;
   ownerToken: string;
+  controllerSocketId: string | null;
   devices: Map<string, StoredDevice>;
   scene: SceneState;
   createdAt: number;
@@ -31,14 +32,17 @@ interface StoredRoom {
 export class RoomStore {
   private readonly rooms = new Map<string, StoredRoom>();
 
-  create(deviceId: string, viewport: Viewport, socketId: string): StoredRoom {
+  create(deviceId: string, viewport: Viewport, socketId: string, joinAsDisplay = true): StoredRoom {
     const now = Date.now();
     const code = this.createUniqueCode();
-    const device = this.makeDevice(deviceId, viewport, 1, socketId, { x: 0, y: 0 });
+    const devices = new Map<string, StoredDevice>();
+    if (joinAsDisplay)
+      devices.set(deviceId, this.makeDevice(deviceId, viewport, 1, socketId, { x: 0, y: 0 }));
     const room: StoredRoom = {
       code,
       ownerToken: randomBytes(32).toString('hex'),
-      devices: new Map([[deviceId, device]]),
+      controllerSocketId: socketId,
+      devices,
       scene: { name: 'orb', running: false, startedAt: null, imageDataUrl: null },
       createdAt: now,
       updatedAt: now,
@@ -52,9 +56,18 @@ export class RoomStore {
     return this.rooms.get(code) ?? null;
   }
 
-  join(code: string, deviceId: string, viewport: Viewport, socketId: string): StoredRoom | null {
+  join(
+    code: string,
+    deviceId: string,
+    viewport: Viewport,
+    socketId: string,
+    ownerToken?: string
+  ): StoredRoom | null {
     const room = this.rooms.get(code);
     if (!room) return null;
+
+    const isController = ownerToken === room.ownerToken;
+    if (isController) room.controllerSocketId = socketId;
 
     const previous = room.devices.get(deviceId);
     if (previous) {
@@ -63,7 +76,7 @@ export class RoomStore {
       previous.viewport = viewport;
       previous.layout = { ...previous.layout, width: viewport.width, height: viewport.height };
       previous.lastSeenAt = Date.now();
-    } else {
+    } else if (!isController) {
       const layouts = [...room.devices.values()].map((device) => device.layout);
       const bounds = boundsForTiles(layouts);
       const offset =
@@ -79,11 +92,35 @@ export class RoomStore {
   disconnect(code: string, deviceId: string, socketId: string): StoredRoom | null {
     const room = this.rooms.get(code);
     const device = room?.devices.get(deviceId);
-    if (!room || !device || device.socketId !== socketId) return room ?? null;
-    device.socketId = null;
-    device.connected = false;
-    device.lastSeenAt = Date.now();
-    if (![...room.devices.values()].some((candidate) => candidate.connected))
+    if (!room) return null;
+    let changed = false;
+    if (device?.socketId === socketId) {
+      device.socketId = null;
+      device.connected = false;
+      device.lastSeenAt = Date.now();
+      changed = true;
+    }
+    if (room.controllerSocketId === socketId) {
+      room.controllerSocketId = null;
+      changed = true;
+    }
+    if (!changed) return room;
+    if (
+      room.controllerSocketId === null &&
+      ![...room.devices.values()].some((candidate) => candidate.connected)
+    )
+      room.lastEmptyAt = Date.now();
+    this.touch(room);
+    return room;
+  }
+
+  removeDevice(code: string, deviceId: string): StoredRoom | null {
+    const room = this.rooms.get(code);
+    if (!room || !room.devices.delete(deviceId)) return null;
+    if (
+      room.controllerSocketId === null &&
+      ![...room.devices.values()].some((candidate) => candidate.connected)
+    )
       room.lastEmptyAt = Date.now();
     this.touch(room);
     return room;

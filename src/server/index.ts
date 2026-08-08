@@ -7,6 +7,7 @@ import {
   createSessionSchema,
   identifyScreenSchema,
   joinSessionSchema,
+  removeScreenSchema,
   setLayoutsSchema,
   setLayoutSchema,
   setSceneRunningSchema,
@@ -115,7 +116,12 @@ function configureSocket(
     if (!allow(socket, context, 'create', 2, ack)) return;
     const parsed = createSessionSchema.safeParse(payload);
     if (!parsed.success) return reject(ack, 'Invalid session request.');
-    const room = store.create(parsed.data.deviceId, parsed.data.viewport, socket.id);
+    const room = store.create(
+      parsed.data.deviceId,
+      parsed.data.viewport,
+      socket.id,
+      parsed.data.joinAsDisplay
+    );
     attach(socket, context, room, parsed.data.deviceId);
     ack({ ok: true, data: { ...store.toPublic(room), ownerToken: room.ownerToken } });
   });
@@ -128,7 +134,8 @@ function configureSocket(
       parsed.data.code,
       parsed.data.deviceId,
       parsed.data.viewport,
-      socket.id
+      socket.id,
+      parsed.data.ownerToken
     );
     if (!room) return reject(ack, 'This mosaic is no longer available.');
     attach(socket, context, room, parsed.data.deviceId);
@@ -213,6 +220,19 @@ function configureSocket(
       expiresAt: Date.now() + IDENTIFY_DURATION_MS
     });
     ack({ ok: true, data: store.toPublic(room) });
+  });
+
+  socket.on('screen:remove', (payload, ack) => {
+    if (!allow(socket, context, 'remove', 6, ack)) return;
+    const parsed = removeScreenSchema.safeParse(payload);
+    const room = currentRoom(context, store);
+    if (!parsed.success || !room || !store.isOwner(room, parsed.data.ownerToken))
+      return reject(ack, 'Only the controller can remove a screen.');
+    const updated = store.removeDevice(room.code, parsed.data.deviceId);
+    if (!updated) return reject(ack, 'This screen is no longer in the mosaic.');
+    io.to(room.code).emit('screen:removed', { deviceId: parsed.data.deviceId });
+    broadcast(io, store, updated);
+    ack({ ok: true, data: store.toPublic(updated) });
   });
 
   socket.on('time:ping', (payload, ack) => {

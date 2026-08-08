@@ -33,7 +33,7 @@ describe('mosaic signalling server', () => {
     const port = (server.httpServer.address() as { port: number }).port;
     const owner = await connect(port, clients);
     const created = await emitAck<OwnerRoomState>((ack) =>
-      owner.emit('session:create', { deviceId: ownerId, viewport }, ack)
+      owner.emit('session:create', { deviceId: ownerId, viewport, joinAsDisplay: true }, ack)
     );
     expect(created.ok).toBe(true);
     if (!created.ok) return;
@@ -80,6 +80,64 @@ describe('mosaic signalling server', () => {
     });
     expect(identified.ok).toBe(true);
     expect(await identifying).toMatchObject({ deviceId: displayId });
+  });
+
+  it('allows a controller to create a room without joining it as a screen', async () => {
+    const port = (server.httpServer.address() as { port: number }).port;
+    const owner = await connect(port, clients);
+    const created = await emitUntypedAck<OwnerRoomState>(owner, 'session:create', {
+      deviceId: ownerId,
+      viewport,
+      joinAsDisplay: false
+    });
+
+    expect(created.ok).toBe(true);
+    if (!created.ok) return;
+    expect(created.data.devices).toEqual([]);
+
+    owner.disconnect();
+    const reconnected = await connect(port, clients);
+    const rejoined = await emitAck<PublicRoomState>((ack) =>
+      reconnected.emit(
+        'session:join',
+        {
+          code: created.data.code,
+          deviceId: ownerId,
+          viewport,
+          ownerToken: created.data.ownerToken
+        },
+        ack
+      )
+    );
+    expect(rejoined.ok).toBe(true);
+    if (!rejoined.ok) return;
+    expect(rejoined.data.devices).toEqual([]);
+  });
+
+  it('allows the controller to remove an active screen', async () => {
+    const port = (server.httpServer.address() as { port: number }).port;
+    const owner = await connect(port, clients);
+    const created = await emitAck<OwnerRoomState>((ack) =>
+      owner.emit('session:create', { deviceId: ownerId, viewport, joinAsDisplay: true }, ack)
+    );
+    expect(created.ok).toBe(true);
+    if (!created.ok) return;
+
+    const display = await connect(port, clients);
+    const joined = await emitAck<PublicRoomState>((ack) =>
+      display.emit('session:join', { code: created.data.code, deviceId: displayId, viewport }, ack)
+    );
+    expect(joined.ok).toBe(true);
+
+    const removalNotice = nextRemoval(display);
+    const removed = await emitUntypedAck<PublicRoomState>(owner, 'screen:remove', {
+      ownerToken: created.data.ownerToken,
+      deviceId: displayId
+    });
+    expect(removed.ok).toBe(true);
+    if (!removed.ok) return;
+    expect(removed.data.devices.map((device) => device.id)).toEqual([ownerId]);
+    expect(await removalNotice).toEqual({ deviceId: displayId });
   });
 });
 
@@ -142,8 +200,21 @@ function nextIdentify(socket: MosaicSocket): Promise<{ deviceId: string; expires
   return new Promise((resolve) => {
     (
       socket as unknown as {
-        once: (event: string, listener: (payload: { deviceId: string; expiresAt: number }) => void) => void;
+        once: (
+          event: string,
+          listener: (payload: { deviceId: string; expiresAt: number }) => void
+        ) => void;
       }
     ).once('screen:identify', resolve);
+  });
+}
+
+function nextRemoval(socket: MosaicSocket): Promise<{ deviceId: string }> {
+  return new Promise((resolve) => {
+    (
+      socket as unknown as {
+        once: (event: string, listener: (payload: { deviceId: string }) => void) => void;
+      }
+    ).once('screen:removed', resolve);
   });
 }
