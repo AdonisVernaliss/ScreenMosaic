@@ -1,10 +1,5 @@
 import { useRef, useState } from 'react';
-import {
-  panLayoutView,
-  viewForTiles,
-  zoomLayoutView,
-  type LayoutView
-} from './layout-viewport';
+import { panLayoutView, viewForTiles, zoomLayoutView, type LayoutView } from './layout-viewport';
 import type { MosaicDevice, TileLayout } from '../shared/protocol';
 
 interface LayoutEditorProps {
@@ -29,11 +24,13 @@ interface PanState {
 export function LayoutEditor({ devices, onCommit }: LayoutEditorProps) {
   const [selectedId, setSelectedId] = useState<string | null>(devices[0]?.id ?? null);
   const [draft, setDraft] = useState<Record<string, TileLayout>>({});
-  const [view, setView] = useState<LayoutView>(() => viewForTiles(devices.map((device) => device.layout)));
+  const [view, setView] = useState<LayoutView>(() =>
+    viewForTiles(devices.map((device) => device.layout))
+  );
   const drag = useRef<DragState | null>(null);
   const pan = useRef<PanState | null>(null);
   const selected = devices.find((device) => device.id === selectedId) ?? devices[0];
-  const selectedLayout = selected ? draft[selected.id] ?? selected.layout : null;
+  const selectedLayout = selected ? (draft[selected.id] ?? selected.layout) : null;
   const viewBox = `${view.minX} ${view.minY} ${view.width} ${view.height}`;
 
   const beginDrag = (event: React.PointerEvent<SVGRectElement>, device: MosaicDevice) => {
@@ -48,7 +45,12 @@ export function LayoutEditor({ devices, onCommit }: LayoutEditorProps) {
   };
   const beginPan = (event: React.PointerEvent<SVGRectElement>) => {
     event.currentTarget.setPointerCapture(event.pointerId);
-    pan.current = { pointerId: event.pointerId, startX: event.clientX, startY: event.clientY, view };
+    pan.current = {
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startY: event.clientY,
+      view
+    };
   };
   const moveMap = (event: React.PointerEvent<SVGSVGElement>) => {
     const activeDrag = drag.current;
@@ -59,9 +61,11 @@ export function LayoutEditor({ devices, onCommit }: LayoutEditorProps) {
         ...previous,
         [activeDrag.device.id]: {
           ...current,
-          x: activeDrag.device.layout.x +
+          x:
+            activeDrag.device.layout.x +
             ((event.clientX - activeDrag.startX) * view.width) / Math.max(1, rect.width),
-          y: activeDrag.device.layout.y +
+          y:
+            activeDrag.device.layout.y +
             ((event.clientY - activeDrag.startY) * view.height) / Math.max(1, rect.height)
         }
       }));
@@ -71,10 +75,15 @@ export function LayoutEditor({ devices, onCommit }: LayoutEditorProps) {
     if (activePan?.pointerId !== event.pointerId) return;
     const rect = event.currentTarget.getBoundingClientRect();
     setView(
-      panLayoutView(activePan.view, event.clientX - activePan.startX, event.clientY - activePan.startY, {
-        width: rect.width,
-        height: rect.height
-      })
+      panLayoutView(
+        activePan.view,
+        event.clientX - activePan.startX,
+        event.clientY - activePan.startY,
+        {
+          width: rect.width,
+          height: rect.height
+        }
+      )
     );
   };
   const endMap = (event: React.PointerEvent<SVGSVGElement>) => {
@@ -130,7 +139,9 @@ export function LayoutEditor({ devices, onCommit }: LayoutEditorProps) {
           <button
             className="map-tool map-tool-word"
             type="button"
-            onClick={() => setView(viewForTiles(devices.map((device) => draft[device.id] ?? device.layout)))}
+            onClick={() =>
+              setView(viewForTiles(devices.map((device) => draft[device.id] ?? device.layout)))
+            }
           >
             Fit
           </button>
@@ -187,7 +198,9 @@ export function LayoutEditor({ devices, onCommit }: LayoutEditorProps) {
       <div className="screen-picker" aria-label="Select a screen on the map">
         {devices.map((device) => (
           <button
-            className={device.id === selectedId ? 'screen-picker-item selected' : 'screen-picker-item'}
+            className={
+              device.id === selectedId ? 'screen-picker-item selected' : 'screen-picker-item'
+            }
             key={device.id}
             type="button"
             onClick={() => focus(device)}
