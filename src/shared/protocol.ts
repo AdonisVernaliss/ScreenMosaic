@@ -46,6 +46,20 @@ export interface PublicRoomState {
   updatedAt: number;
 }
 
+export type RoomMode = 'private' | 'demo';
+
+export interface PendingDeviceSummary {
+  id: string;
+  pairingCode: string;
+  createdAt: number;
+  source: 'invite' | 'code';
+}
+
+export interface ControllerRoomState extends PublicRoomState {
+  mode: RoomMode;
+  pendingDevices: PendingDeviceSummary[];
+}
+
 export interface OwnerRoomState extends PublicRoomState {
   ownerToken: string;
 }
