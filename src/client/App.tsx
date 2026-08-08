@@ -26,6 +26,12 @@ interface ActiveSession {
   ownerToken: string | null;
 }
 
+interface RuntimeFullscreenDocument {
+  fullscreenElement: Element | null;
+  documentElement: { requestFullscreen?: () => Promise<void> };
+  exitFullscreen?: () => Promise<void>;
+}
+
 const ownerStorageKey = (code: string) => `screenmosaic.owner.${code}`;
 
 export function App() {
@@ -423,18 +429,38 @@ function Display({
 }) {
   const [isFullscreen, setIsFullscreen] = useState(Boolean(document.fullscreenElement));
   const [controlsVisible, setControlsVisible] = useState(true);
+  const [fullscreenError, setFullscreenError] = useState<string | null>(null);
+  const fullscreenDocument = document as unknown as RuntimeFullscreenDocument;
+  const fullscreenSupported = Boolean(
+    fullscreenDocument.documentElement.requestFullscreen && fullscreenDocument.exitFullscreen
+  );
 
   useEffect(() => {
-    const updateFullscreen = () => setIsFullscreen(Boolean(document.fullscreenElement));
+    const updateFullscreen = () => {
+      setIsFullscreen(Boolean(document.fullscreenElement));
+      setFullscreenError(null);
+    };
     document.addEventListener('fullscreenchange', updateFullscreen);
     return () => document.removeEventListener('fullscreenchange', updateFullscreen);
   }, []);
 
   const toggleFullscreen = () => {
-    const action = document.fullscreenElement
-      ? document.exitFullscreen?.()
-      : document.documentElement.requestFullscreen?.();
-    void action?.catch(() => undefined);
+    if (!fullscreenSupported) return;
+    setFullscreenError(null);
+    const enteringFullscreen = !fullscreenDocument.fullscreenElement;
+    const action = fullscreenDocument.fullscreenElement
+      ? fullscreenDocument.exitFullscreen?.()
+      : fullscreenDocument.documentElement.requestFullscreen?.();
+    if (!action) {
+      setFullscreenError('Full screen is unavailable in this browser.');
+      return;
+    }
+    void action
+      .then(() => {
+        if (enteringFullscreen && !document.fullscreenElement)
+          setFullscreenError('Full screen is unavailable in this browser.');
+      })
+      .catch(() => setFullscreenError('Full screen is unavailable in this browser.'));
   };
   return (
     <main className="display-stage">
@@ -456,15 +482,18 @@ function Display({
           <span>
             {room.devices.find((device) => device.id === deviceId)?.label} · {connection}
           </span>
-          <button className="stage-control" type="button" onClick={toggleFullscreen}>
-            {isFullscreen ? 'Exit full screen' : 'Full screen'}
-          </button>
+          {fullscreenSupported && (
+            <button className="stage-control" type="button" onClick={toggleFullscreen}>
+              {isFullscreen ? 'Exit full screen' : 'Full screen'}
+            </button>
+          )}
           <button className="stage-control" type="button" onClick={() => setControlsVisible(false)}>
             Hide controls
           </button>
           <button className="stage-control quiet" type="button" onClick={onLeave}>
             Leave
           </button>
+          {fullscreenError && <span className="fullscreen-error">{fullscreenError}</span>}
         </aside>
       ) : (
         <button
@@ -517,6 +546,8 @@ function Controller({
   onDisplay: () => void;
 }) {
   const inviteUrl = publicRoomUrl(room.code);
+  const invitationHost = new URL(inviteUrl).hostname;
+  const invitationIsLocal = ['localhost', '127.0.0.1', '[::1]'].includes(invitationHost);
   return (
     <main className="controller">
       <header className="controller-header">
@@ -591,11 +622,12 @@ function Controller({
         <aside className="invite-column">
           <QRPanel url={inviteUrl} />
           <div className="url-copy">
-            <span className="eyebrow">Local or public link</span>
+            <span className="eyebrow">Invitation link</span>
             <code>{inviteUrl}</code>
             <p>
-              On a local network, open the address printed by the development server. The code alone
-              never grants control.
+              {invitationIsLocal
+                ? 'This address opens only on this device. For phones, set VITE_PUBLIC_URL to the named public address before building.'
+                : 'Scan the QR code or open this link on nearby screens. The code never grants controller access.'}
             </p>
           </div>
           <div className="device-list">

@@ -294,6 +294,13 @@ label {
 .stage-control.quiet {
   color: #9bada5;
 }
+.fullscreen-error {
+  max-width: 170px;
+  padding: 0 6px;
+  color: #ffb6a1;
+  font-size: 10px;
+  line-height: 1.25;
+}
 .stage-controls-reveal {
   position: fixed;
   z-index: 2;
@@ -774,7 +781,8 @@ label {
     flex-direction: column;
   }
   .stage-controls > span,
-  .stage-control.quiet {
+  .stage-control.quiet,
+  .fullscreen-error {
     display: none;
   }
   .qr-panel {
