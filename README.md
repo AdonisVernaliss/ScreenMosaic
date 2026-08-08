@@ -11,13 +11,14 @@ The vertical slice is real: create a session, scan its QR code or enter its six-
 ## Features
 
 - QR-link and six-character session joining
-- Stable per-browser screen identity and predictable reconnects
+- Stable per-browser screen identity, predictable reconnects, and return-to-room state
 - Owner-only controller commands; a room code does not grant control
-- Visual manual calibration with dragging, numeric positions, 90° rotation, row, and grid starting layouts
+- Visual manual calibration with zoom, pan, screen focus, dragging, numeric positions, 90° rotation, row, and grid starting layouts
+- A controller-side **Find** control that shows the selected screen's name on the physical device
 - Arbitrary screen sizes, gaps, overlap, and rotation in one world-coordinate system
 - Locally rendered Moving Object, Scanner, and split Image scenes
 - Four-sample, low-latency clock-offset estimate and a coordinated future start
-- Responsive display mode with a user-triggered full-screen option
+- Responsive display mode with persistent full-screen, hide-controls, and leave controls
 - Input validation, event-rate limits, in-memory image size limits, and automatic idle-room cleanup
 
 ## Quick start
@@ -29,7 +30,7 @@ npm install
 npm run dev
 ```
 
-Vite prints a `Network` address such as `http://192.168.1.20:5173`. Open that address on every device connected to the same local network. Do not use `localhost` on a phone: on that phone it means the phone itself.
+Vite prints a `Network` address such as `http://192.168.1.20:5173`. Open that address on every device connected to the same local network. Do not use `localhost` or `127.0.0.1` on a phone: on that phone they mean the phone itself.
 
 For a production build:
 
@@ -53,7 +54,7 @@ WebSockets to the local production server while keeping the same hostname betwee
 5. Select **Moving object**, then **Start scene**. The glow moves through the calculated world and crosses the physical screen boundaries.
 6. Try **Scanner**, then choose a PNG, JPEG, or WebP image (up to 2 MB) for **Image**. Every screen receives only a cropped view at render time.
 
-If a display temporarily disconnects, the room continues. Reopening the same browser reconnects its saved screen identity rather than adding a duplicate.
+If a display temporarily disconnects, the room continues. Reopening the same browser reconnects its saved screen identity rather than adding a duplicate; returning to the root address also resumes its latest room while it remains available. **Leave** clears that local return target.
 
 ## Architecture
 
@@ -80,6 +81,7 @@ Backgrounded mobile browsers may pause rendering and networking. When a display 
 ## Security and privacy
 
 - The room’s public code is an invitation, not authorization. A random 256-bit owner token is kept in the creating browser’s session storage and is required for layout and playback changes.
+- The local return target stores only the six-character invitation code. It is removed when the browser explicitly leaves the room or when the room has expired; it never contains the owner token.
 - Socket payloads are validated with strict schemas; controller requests and clock pings are rate-limited.
 - Images stay in the room’s memory only, accept PNG/JPEG/WebP data URLs only, and are limited to 2 MB before encoding. Rooms are not persisted and are removed after 15 minutes empty or 8 hours total age.
 - The project executes no user-provided code and uses no `eval`.

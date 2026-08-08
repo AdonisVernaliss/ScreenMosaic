@@ -79,6 +79,8 @@ time ping         ────────────────> server times
 
 The room is intentionally in memory. It keeps only display metadata, a selected scene, an optional image data URL, and opaque socket association. It is removed after 15 minutes with no connected screens or after eight hours from creation.
 
+Each browser also keeps its most recent six-character room code locally so returning to the root address can rejoin the active room. This is convenience state only: the code is an invitation, not authority, and the controller token remains in `sessionStorage`. An explicit **Leave** action removes the remembered code.
+
 ## Mobile browser constraints
 
 - The current core does not need camera, motion, or orientation-lock APIs. It reads viewport dimensions and adapts after resize.
