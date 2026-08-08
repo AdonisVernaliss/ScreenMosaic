@@ -60,8 +60,29 @@ export interface ControllerRoomState extends PublicRoomState {
   pendingDevices: PendingDeviceSummary[];
 }
 
-export interface OwnerRoomState extends PublicRoomState {
-  ownerToken: string;
+export interface ControllerSessionState {
+  role: 'controller';
+  room: ControllerRoomState;
+  deviceId: string | null;
+}
+
+export interface DisplaySessionState {
+  role: 'display';
+  room: PublicRoomState;
+  deviceId: string;
+}
+
+export interface PendingSessionState {
+  role: 'pending';
+  pairingCode: string;
+  expiresAt: number;
+}
+
+export type SessionResumeState = ControllerSessionState | DisplaySessionState | PendingSessionState;
+
+export interface InviteState {
+  token: string;
+  expiresAt: number;
 }
 
 export const deviceIdSchema = z.string().uuid();
@@ -70,19 +91,27 @@ export const roomCodeSchema = z
   .trim()
   .regex(/^[A-HJ-NP-Z2-9]{6}$/)
   .transform((code) => code.toUpperCase());
-export const ownerTokenSchema = z.string().regex(/^[a-f0-9]{64}$/);
+export const opaqueTokenSchema = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
 
-export const createSessionSchema = z.object({
-  deviceId: deviceIdSchema,
+export const createRoomSchema = z.object({
+  mode: z.enum(['private', 'demo']),
   viewport: viewportSchema,
-  joinAsDisplay: z.boolean().default(true)
+  joinAsDisplay: z.boolean()
 });
 
-export const joinSessionSchema = z.object({
+export const exchangeInviteSchema = z.object({
+  token: opaqueTokenSchema,
+  viewport: viewportSchema
+});
+
+export const requestJoinSchema = z.object({
   code: roomCodeSchema,
-  deviceId: deviceIdSchema,
-  viewport: viewportSchema,
-  ownerToken: ownerTokenSchema.optional()
+  viewport: viewportSchema
+});
+
+export const resumeSessionSchema = z.object({
+  prefer: z.enum(['controller', 'display']),
+  viewport: viewportSchema
 });
 
 export const updateViewportSchema = z.object({
@@ -90,13 +119,11 @@ export const updateViewportSchema = z.object({
 });
 
 export const setLayoutSchema = z.object({
-  ownerToken: ownerTokenSchema,
   deviceId: deviceIdSchema,
   layout: layoutSchema
 });
 
 export const setLayoutsSchema = z.object({
-  ownerToken: ownerTokenSchema,
   layouts: z
     .array(z.object({ deviceId: deviceIdSchema, layout: layoutSchema }))
     .min(1)
@@ -109,23 +136,22 @@ export const imageDataUrlSchema = z
   .regex(/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/);
 
 export const setSceneSchema = z.object({
-  ownerToken: ownerTokenSchema,
   name: z.enum(sceneNames),
   imageDataUrl: imageDataUrlSchema.nullable().optional()
 });
 
 export const setSceneRunningSchema = z.object({
-  ownerToken: ownerTokenSchema,
   running: z.boolean()
 });
 
 export const identifyScreenSchema = z.object({
-  ownerToken: ownerTokenSchema,
   deviceId: deviceIdSchema
 });
 export const removeScreenSchema = z.object({
-  ownerToken: ownerTokenSchema,
   deviceId: deviceIdSchema
+});
+export const pendingScreenSchema = z.object({
+  pendingId: z.string().regex(/^[A-Za-z0-9_-]{22}$/)
 });
 export const screenIdentifySchema = z.object({
   deviceId: deviceIdSchema,
@@ -139,17 +165,21 @@ export const timePingSchema = z.object({ sentAt: z.number().finite() });
 
 export interface ServerEvents {
   'room:state': (state: PublicRoomState) => void;
+  'controller:state': (state: ControllerRoomState) => void;
   'room:error': (message: string) => void;
+  'invite:consumed': () => void;
   'screen:identify': (notice: ScreenIdentify) => void;
   'screen:removed': (notice: ScreenRemoved) => void;
+  'screen:approved': () => void;
+  'screen:denied': () => void;
 }
 
 export interface ClientEvents {
-  'session:create': (
-    payload: z.infer<typeof createSessionSchema>,
-    ack: Ack<OwnerRoomState>
+  'session:resume': (
+    payload: z.infer<typeof resumeSessionSchema>,
+    ack: Ack<SessionResumeState>
   ) => void;
-  'session:join': (payload: z.infer<typeof joinSessionSchema>, ack: Ack<PublicRoomState>) => void;
+  'invite:create': (payload: Record<string, never>, ack: Ack<InviteState>) => void;
   'viewport:update': (
     payload: z.infer<typeof updateViewportSchema>,
     ack?: Ack<PublicRoomState>
@@ -166,6 +196,8 @@ export interface ClientEvents {
     ack: Ack<PublicRoomState>
   ) => void;
   'screen:remove': (payload: z.infer<typeof removeScreenSchema>, ack: Ack<PublicRoomState>) => void;
+  'screen:approve': (payload: { pendingId: string }, ack: Ack<ControllerRoomState>) => void;
+  'screen:deny': (payload: { pendingId: string }, ack: Ack<ControllerRoomState>) => void;
   'time:ping': (payload: z.infer<typeof timePingSchema>, ack: Ack<{ serverNow: number }>) => void;
 }
 

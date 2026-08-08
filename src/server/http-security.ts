@@ -42,20 +42,35 @@ export function parseCookies(header: string | undefined): Record<string, string>
 }
 
 export class SlidingWindowRateLimiter {
-  private readonly entries = new Map<string, number[]>();
+  private readonly entries = new Map<string, { times: number[]; windowMs: number }>();
 
-  constructor(private readonly now: () => number = Date.now) {}
+  constructor(
+    private readonly now: () => number = Date.now,
+    private readonly maxKeys = 10_000
+  ) {}
 
   consume(key: string, limit: number, windowMs: number): boolean {
     const now = this.now();
-    const recent = (this.entries.get(key) ?? []).filter((time) => now - time < windowMs);
+    if (!this.entries.has(key) && this.entries.size >= this.maxKeys) {
+      this.prune(now);
+      if (this.entries.size >= this.maxKeys) return false;
+    }
+    const recent = (this.entries.get(key)?.times ?? []).filter((time) => now - time < windowMs);
     if (recent.length >= limit) {
-      this.entries.set(key, recent);
+      this.entries.set(key, { times: recent, windowMs });
       return false;
     }
     recent.push(now);
-    this.entries.set(key, recent);
+    this.entries.set(key, { times: recent, windowMs });
     return true;
+  }
+
+  private prune(now: number): void {
+    for (const [key, entry] of this.entries) {
+      const recent = entry.times.filter((time) => now - time < entry.windowMs);
+      if (recent.length === 0) this.entries.delete(key);
+      else this.entries.set(key, { ...entry, times: recent });
+    }
   }
 }
 

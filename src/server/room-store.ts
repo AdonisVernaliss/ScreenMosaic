@@ -17,6 +17,7 @@ const ROOM_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const DEFAULT_ROOM_EMPTY_TTL_MS = 15 * 60 * 1000;
 const DEFAULT_ROOM_MAX_AGE_MS = 8 * 60 * 60 * 1000;
 const DEFAULT_INVITE_TTL_MS = 2 * 60 * 1000;
+const DEFAULT_PENDING_TTL_MS = 5 * 60 * 1000;
 const DEFAULT_MAX_ROOMS = 64;
 const DEFAULT_MAX_DEVICES_PER_ROOM = 24;
 const DEFAULT_MAX_PENDING_PER_ROOM = 24;
@@ -55,8 +56,6 @@ interface StoredRoom {
   id: string;
   code: string;
   mode: RoomMode;
-  /** Removed with the Socket.IO migration; retained only for the legacy adapter. */
-  ownerToken: string;
   controllerSocketId: string | null;
   devices: Map<string, StoredDevice>;
   pendingDevices: Map<string, DeviceSession>;
@@ -69,6 +68,7 @@ interface StoredRoom {
 interface RoomStoreOptions {
   now?: () => number;
   inviteTtlMs?: number;
+  pendingTtlMs?: number;
   roomEmptyTtlMs?: number;
   roomMaxAgeMs?: number;
   maxRooms?: number;
@@ -113,6 +113,7 @@ export class RoomStore {
   private readonly invites = new Map<string, StoredInvite>();
   private readonly now: () => number;
   private readonly inviteTtlMs: number;
+  private readonly pendingTtlMs: number;
   private readonly roomEmptyTtlMs: number;
   private readonly roomMaxAgeMs: number;
   private readonly maxRooms: number;
@@ -122,6 +123,7 @@ export class RoomStore {
   constructor(options: RoomStoreOptions = {}) {
     this.now = options.now ?? Date.now;
     this.inviteTtlMs = options.inviteTtlMs ?? DEFAULT_INVITE_TTL_MS;
+    this.pendingTtlMs = options.pendingTtlMs ?? DEFAULT_PENDING_TTL_MS;
     this.roomEmptyTtlMs = options.roomEmptyTtlMs ?? DEFAULT_ROOM_EMPTY_TTL_MS;
     this.roomMaxAgeMs = options.roomMaxAgeMs ?? DEFAULT_ROOM_MAX_AGE_MS;
     this.maxRooms = options.maxRooms ?? DEFAULT_MAX_ROOMS;
@@ -138,7 +140,6 @@ export class RoomStore {
       id: randomToken(16),
       code: this.createUniqueCode(),
       mode: input.mode,
-      ownerToken: '',
       controllerSocketId: null,
       devices: new Map(),
       pendingDevices: new Map(),
@@ -149,7 +150,6 @@ export class RoomStore {
     };
 
     const controllerToken = randomToken(32);
-    room.ownerToken = controllerToken;
     this.controllerSessions.set(tokenDigest(controllerToken), {
       id: randomToken(16),
       roomId: room.id,
@@ -171,6 +171,8 @@ export class RoomStore {
   createInvite(roomId: string): { token: string; expiresAt: number } | null {
     const room = this.rooms.get(roomId);
     if (!room || this.isRoomExpired(room)) return null;
+    for (const [digest, invite] of this.invites)
+      if (invite.roomId === roomId) this.invites.delete(digest);
     const token = randomToken(32);
     const expiresAt = this.now() + this.inviteTtlMs;
     this.invites.set(tokenDigest(token), {
@@ -204,12 +206,21 @@ export class RoomStore {
     return this.createPendingJoin(room, viewport, 'code');
   }
 
-  approvePending(roomId: string, pendingId: string): { room: StoredRoom; session: DeviceSession } | null {
+  approvePending(
+    roomId: string,
+    pendingId: string
+  ): { room: StoredRoom; session: DeviceSession } | null {
     const room = this.rooms.get(roomId);
     const pending = room?.pendingDevices.get(pendingId);
     if (!room || !pending || room.devices.size >= this.maxDevicesPerRoom) return null;
+    if (pending.expiresAt <= this.now()) {
+      room.pendingDevices.delete(pendingId);
+      this.deleteDeviceSession(pending.id);
+      return null;
+    }
     room.pendingDevices.delete(pendingId);
     pending.status = 'active';
+    pending.expiresAt = room.createdAt + this.roomMaxAgeMs;
     this.activateDevice(room, pending);
     this.touch(room);
     return { room, session: pending };
@@ -235,9 +246,15 @@ export class RoomStore {
 
   resolveDevice(token: string | undefined): ResolvedDevice | null {
     if (!token) return null;
-    const session = this.deviceSessions.get(tokenDigest(token));
-    if (!session || session.expiresAt <= this.now()) return null;
+    const digest = tokenDigest(token);
+    const session = this.deviceSessions.get(digest);
+    if (!session) return null;
     const room = this.rooms.get(session.roomId);
+    if (session.expiresAt <= this.now()) {
+      room?.pendingDevices.delete(session.id);
+      this.deviceSessions.delete(digest);
+      return null;
+    }
     if (!room || this.isRoomExpired(room)) return null;
     return { room, session, device: room.devices.get(session.deviceId) ?? null };
   }
@@ -259,6 +276,101 @@ export class RoomStore {
     return resolved;
   }
 
+  connectController(token: string, socketId: string): ResolvedController | null {
+    const resolved = this.resolveController(token);
+    if (!resolved) return null;
+    resolved.room.controllerSocketId = socketId;
+    resolved.room.lastEmptyAt = null;
+    this.touch(resolved.room);
+    return resolved;
+  }
+
+  hasControllerSession(roomId: string, sessionId: string): boolean {
+    for (const session of this.controllerSessions.values())
+      if (session.id === sessionId && session.roomId === roomId && session.expiresAt > this.now())
+        return true;
+    return false;
+  }
+
+  hasActiveDeviceSession(roomId: string, sessionId: string, deviceId: string): boolean {
+    for (const session of this.deviceSessions.values())
+      if (
+        session.id === sessionId &&
+        session.roomId === roomId &&
+        session.deviceId === deviceId &&
+        session.status === 'active' &&
+        session.expiresAt > this.now()
+      )
+        return true;
+    return false;
+  }
+
+  disconnectAccess(
+    roomId: string,
+    socketId: string,
+    deviceId: string | null,
+    controller: boolean
+  ): StoredRoom | null {
+    const room = this.rooms.get(roomId);
+    if (!room) return null;
+    const device = deviceId ? room.devices.get(deviceId) : null;
+    if (device?.socketId === socketId) {
+      device.socketId = null;
+      device.connected = false;
+      device.lastSeenAt = this.now();
+    }
+    if (controller && room.controllerSocketId === socketId) room.controllerSocketId = null;
+    this.markEmpty(room);
+    this.touch(room);
+    return room;
+  }
+
+  removeDeviceById(roomId: string, deviceId: string): StoredRoom | null {
+    const room = this.rooms.get(roomId);
+    const device = room?.devices.get(deviceId);
+    if (!room || !device) return null;
+    room.devices.delete(deviceId);
+    if (device.sessionId) this.deleteDeviceSession(device.sessionId);
+    this.markEmpty(room);
+    this.touch(room);
+    return room;
+  }
+
+  revokeController(token: string | undefined): void {
+    if (!token) return;
+    const digest = tokenDigest(token);
+    const session = this.controllerSessions.get(digest);
+    if (session) {
+      const room = this.rooms.get(session.roomId);
+      if (room) {
+        room.controllerSocketId = null;
+        this.markEmpty(room);
+        this.touch(room);
+      }
+    }
+    this.controllerSessions.delete(digest);
+  }
+
+  revokeDevice(token: string | undefined): void {
+    if (!token) return;
+    const digest = tokenDigest(token);
+    const session = this.deviceSessions.get(digest);
+    if (session) {
+      const room = this.rooms.get(session.roomId);
+      room?.pendingDevices.delete(session.id);
+      if (session.status === 'active') room?.devices.delete(session.deviceId);
+      if (room) {
+        this.markEmpty(room);
+        this.touch(room);
+      }
+    }
+    this.deviceSessions.delete(digest);
+  }
+
+  roomMaxAgeSeconds(): number {
+    return Math.floor(this.roomMaxAgeMs / 1000);
+  }
+
   toPublic(room: StoredRoom): PublicRoomState {
     return {
       code: room.code,
@@ -278,6 +390,7 @@ export class RoomStore {
   }
 
   toController(room: StoredRoom): ControllerRoomState {
+    this.pruneExpiredPending(room);
     const pendingDevices: PendingDeviceSummary[] = [...room.pendingDevices.values()]
       .map((pending): PendingDeviceSummary => ({
         id: pending.id,
@@ -306,83 +419,17 @@ export class RoomStore {
     }
     for (const [digest, invite] of this.invites)
       if (invite.expiresAt <= now) this.invites.delete(digest);
+    for (const [digest, session] of this.deviceSessions)
+      if (session.expiresAt <= now) {
+        const room = this.rooms.get(session.roomId);
+        room?.pendingDevices.delete(session.id);
+        this.deviceSessions.delete(digest);
+      }
     return expired;
   }
 
-  // Legacy Socket.IO adapter methods. Removed when the server switches to cookie sessions.
-  create(deviceId: string, viewport: Viewport, socketId: string, joinAsDisplay = true): StoredRoom {
-    const created = this.createRoom({ mode: 'private', viewport, joinAsDisplay });
-    created.room.ownerToken = randomBytes(32).toString('hex');
-    created.room.controllerSocketId = socketId;
-    if (joinAsDisplay) {
-      const generated = [...created.room.devices.values()][0];
-      if (generated) {
-        created.room.devices.delete(generated.id);
-        generated.id = deviceId;
-        generated.socketId = socketId;
-        created.room.devices.set(deviceId, generated);
-      }
-    }
-    return created.room;
-  }
-
-  get(code: string): StoredRoom | null {
-    const id = this.roomIdsByCode.get(code);
-    return id ? this.rooms.get(id) ?? null : null;
-  }
-
-  join(
-    code: string,
-    deviceId: string,
-    viewport: Viewport,
-    socketId: string,
-    ownerToken?: string
-  ): StoredRoom | null {
-    const room = this.get(code);
-    if (!room) return null;
-    const isController = ownerToken === room.ownerToken;
-    if (isController) room.controllerSocketId = socketId;
-    const previous = room.devices.get(deviceId);
-    if (previous) {
-      previous.socketId = socketId;
-      previous.connected = true;
-      previous.viewport = viewport;
-      previous.layout = { ...previous.layout, width: viewport.width, height: viewport.height };
-      previous.lastSeenAt = this.now();
-    } else if (!isController) {
-      const device = this.makeDevice(room, deviceId, viewport, socketId, null);
-      room.devices.set(deviceId, device);
-    }
-    room.lastEmptyAt = null;
-    this.touch(room);
-    return room;
-  }
-
-  disconnect(code: string, deviceId: string, socketId: string): StoredRoom | null {
-    const room = this.get(code);
-    const device = room?.devices.get(deviceId);
-    if (!room) return null;
-    if (device?.socketId === socketId) {
-      device.socketId = null;
-      device.connected = false;
-      device.lastSeenAt = this.now();
-    }
-    if (room.controllerSocketId === socketId) room.controllerSocketId = null;
-    this.markEmpty(room);
-    this.touch(room);
-    return room;
-  }
-
-  removeDevice(code: string, deviceId: string): StoredRoom | null {
-    const room = this.get(code);
-    if (!room || !room.devices.delete(deviceId)) return null;
-    this.markEmpty(room);
-    this.touch(room);
-    return room;
-  }
-
   updateViewport(code: string, deviceId: string, viewport: Viewport): StoredRoom | null {
-    const room = this.get(code);
+    const room = this.findRoom(code);
     const device = room?.devices.get(deviceId);
     if (!room || !device) return null;
     device.viewport = viewport;
@@ -396,7 +443,7 @@ export class RoomStore {
     code: string,
     layouts: Array<{ deviceId: string; layout: TileLayout }>
   ): StoredRoom | null {
-    const room = this.get(code);
+    const room = this.findRoom(code);
     if (!room) return null;
     for (const { deviceId, layout } of layouts) {
       const device = room.devices.get(deviceId);
@@ -407,8 +454,12 @@ export class RoomStore {
     return room;
   }
 
-  setScene(code: string, name: SceneName, imageDataUrl: string | null | undefined): StoredRoom | null {
-    const room = this.get(code);
+  setScene(
+    code: string,
+    name: SceneName,
+    imageDataUrl: string | null | undefined
+  ): StoredRoom | null {
+    const room = this.findRoom(code);
     if (!room) return null;
     room.scene.name = name;
     if (imageDataUrl !== undefined) room.scene.imageDataUrl = imageDataUrl;
@@ -417,16 +468,12 @@ export class RoomStore {
   }
 
   setSceneRunning(code: string, running: boolean): StoredRoom | null {
-    const room = this.get(code);
+    const room = this.findRoom(code);
     if (!room) return null;
     room.scene.running = running;
     room.scene.startedAt = running ? this.now() + 850 : null;
     this.touch(room);
     return room;
-  }
-
-  isOwner(room: StoredRoom, ownerToken: string): boolean {
-    return room.ownerToken === ownerToken;
   }
 
   private createPendingJoin(
@@ -453,10 +500,13 @@ export class RoomStore {
       roomId: room.id,
       deviceId: randomUUID(),
       status,
-      pairingCode: String(randomInt(0, 10_000)).padStart(4, '0'),
+      pairingCode: this.createPairingCode(room),
       source,
       createdAt: now,
-      expiresAt: room.createdAt + this.roomMaxAgeMs,
+      expiresAt:
+        status === 'pending'
+          ? Math.min(room.createdAt + this.roomMaxAgeMs, now + this.pendingTtlMs)
+          : room.createdAt + this.roomMaxAgeMs,
       viewport
     };
     this.deviceSessions.set(tokenDigest(token), session);
@@ -499,11 +549,21 @@ export class RoomStore {
   }
 
   private canAcceptPending(room: StoredRoom): boolean {
+    this.pruneExpiredPending(room);
     return (
       !this.isRoomExpired(room) &&
       room.devices.size < this.maxDevicesPerRoom &&
       room.pendingDevices.size < this.maxPendingPerRoom
     );
+  }
+
+  private pruneExpiredPending(room: StoredRoom): void {
+    const now = this.now();
+    for (const pending of room.pendingDevices.values())
+      if (pending.expiresAt <= now) {
+        room.pendingDevices.delete(pending.id);
+        this.deleteDeviceSession(pending.id);
+      }
   }
 
   private isRoomExpired(room: StoredRoom): boolean {
@@ -519,6 +579,23 @@ export class RoomStore {
       ).join('');
     } while (this.roomIdsByCode.has(code));
     return code;
+  }
+
+  private createPairingCode(room: StoredRoom): string {
+    const used = new Set([...room.pendingDevices.values()].map((pending) => pending.pairingCode));
+    const offset = randomInt(0, 10_000);
+    for (let step = 0; step < 10_000; step += 1) {
+      const candidate = String((offset + step) % 10_000).padStart(4, '0');
+      if (!used.has(candidate)) return candidate;
+    }
+    throw new Error('Pairing code capacity reached.');
+  }
+
+  private findRoom(identifier: string): StoredRoom | null {
+    const direct = this.rooms.get(identifier);
+    if (direct) return direct;
+    const id = this.roomIdsByCode.get(identifier);
+    return id ? (this.rooms.get(id) ?? null) : null;
   }
 
   private deleteDeviceSession(sessionId: string): void {

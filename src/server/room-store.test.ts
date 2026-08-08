@@ -11,6 +11,7 @@ describe('room security store', () => {
     expect(created.room.id).not.toBe(created.room.code);
     expect(created.room.id).toMatch(/^[A-Za-z0-9_-]{22}$/);
     expect(created.controllerToken).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(created.room).not.toHaveProperty('ownerToken');
     expect(store.toPublic(created.room)).not.toHaveProperty('id');
     expect(store.toPublic(created.room)).not.toHaveProperty('controllerToken');
   });
@@ -24,9 +25,14 @@ describe('room security store', () => {
     expect(firstInvite).not.toBeNull();
     if (!firstInvite) return;
 
-    const redeemed = store.redeemInvite(firstInvite.token, viewport);
-    expect(redeemed?.pending.status).toBe('pending');
+    const replacement = store.createInvite(created.room.id);
+    expect(replacement).not.toBeNull();
+    if (!replacement) return;
     expect(store.redeemInvite(firstInvite.token, viewport)).toBeNull();
+
+    const redeemed = store.redeemInvite(replacement.token, viewport);
+    expect(redeemed?.pending.status).toBe('pending');
+    expect(store.redeemInvite(replacement.token, viewport)).toBeNull();
 
     const expiringInvite = store.createInvite(created.room.id);
     expect(expiringInvite).not.toBeNull();
@@ -76,6 +82,35 @@ describe('room security store', () => {
     expect(store.toController(first.room).pendingDevices).toHaveLength(1);
     expect(store.toController(second.room).pendingDevices).toHaveLength(0);
     expect(store.toPublic(first.room).devices).toHaveLength(0);
+  });
+
+  it('keeps visual confirmation codes unambiguous within a room', () => {
+    const store = new RoomStore();
+    const created = store.createRoom({ mode: 'private', viewport, joinAsDisplay: false });
+    const pairingCodes = Array.from({ length: 24 }, () =>
+      store.requestJoinByCode(created.room.code, viewport)
+    ).map((request) => request?.pending.pairingCode);
+
+    expect(pairingCodes.every(Boolean)).toBe(true);
+    expect(new Set(pairingCodes).size).toBe(pairingCodes.length);
+  });
+
+  it('expires abandoned pending requests without blocking the room', () => {
+    let now = 5_000;
+    const store = new RoomStore({
+      now: () => now,
+      pendingTtlMs: 1_000,
+      maxPendingPerRoom: 1
+    });
+    const created = store.createRoom({ mode: 'private', viewport, joinAsDisplay: false });
+    const abandoned = store.requestJoinByCode(created.room.code, viewport);
+    expect(abandoned).not.toBeNull();
+    if (!abandoned) return;
+
+    now += 1_001;
+    expect(store.resolveDevice(abandoned.deviceToken)).toBeNull();
+    expect(store.approvePending(created.room.id, abandoned.pending.id)).toBeNull();
+    expect(store.requestJoinByCode(created.room.code, viewport)).not.toBeNull();
   });
 
   it('caps active and pending screens per room', () => {

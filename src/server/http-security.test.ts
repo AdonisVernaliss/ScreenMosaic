@@ -47,13 +47,24 @@ describe('HTTP session security', () => {
     expect(limiter.consume('create:203.0.113.9', 2, 1_000)).toBe(true);
   });
 
+  it('bounds unique limiter keys and frees expired entries', () => {
+    let now = 20_000;
+    const limiter = new SlidingWindowRateLimiter(() => now, 2);
+
+    expect(limiter.consume('join:one', 2, 1_000)).toBe(true);
+    expect(limiter.consume('join:two', 2, 1_000)).toBe(true);
+    expect(limiter.consume('join:three', 2, 1_000)).toBe(false);
+    now += 1_001;
+    expect(limiter.consume('join:three', 2, 1_000)).toBe(true);
+  });
+
   it('accepts only the request origin or an explicit allowlist entry', () => {
     expect(
       validateRequestOrigin('https://mosaic.a-vernalis.com', 'mosaic.a-vernalis.com', true, [])
     ).toBe(true);
-    expect(
-      validateRequestOrigin('https://evil.example', 'mosaic.a-vernalis.com', true, [])
-    ).toBe(false);
+    expect(validateRequestOrigin('https://evil.example', 'mosaic.a-vernalis.com', true, [])).toBe(
+      false
+    );
     expect(
       validateRequestOrigin('https://preview.example', 'mosaic.a-vernalis.com', true, [
         'https://preview.example'
