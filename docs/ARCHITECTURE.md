@@ -6,7 +6,7 @@ ScreenMosaic is a browser-first, local-rendered distributed canvas for a small g
 
 The resulting vertical path is deliberately narrow:
 
-1. a controller creates a short-lived room;
+1. a controller creates a short-lived room, optionally without joining as a display;
 2. nearby browsers join by link, QR code, or six-character code;
 3. the controller manually places screen rectangles in a world plane;
 4. each browser maps that world back through its own inverse transform and draws only its visible fragment;
@@ -79,7 +79,7 @@ time ping         ────────────────> server times
 
 The room is intentionally in memory. It keeps only display metadata, a selected scene, an optional image data URL, and opaque socket association. It is removed after 15 minutes with no connected screens or after eight hours from creation.
 
-Each browser also keeps its most recent six-character room code locally so returning to the root address can rejoin the active room. This is convenience state only: the code is an invitation, not authority, and the controller token remains in `sessionStorage`. An explicit **Leave** action removes the remembered code.
+Each browser also keeps its most recent six-character room code locally so returning to the root address can rejoin the active room. This is convenience state only: the code is an invitation, not authority, and the controller token remains in `sessionStorage`. An explicit **Leave** action removes the remembered code. A controller that starts without a screen reconnects using its owner token and remains controller-only.
 
 ## Mobile browser constraints
 

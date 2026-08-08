@@ -13,6 +13,8 @@ The vertical slice is real: create a session, scan its QR code or enter its six-
 - QR-link and six-character session joining
 - Stable per-browser screen identity, predictable reconnects, and return-to-room state
 - Owner-only controller commands; a room code does not grant control
+- Controller-only room creation: the device that creates a session can stay out of the mosaic
+- Controller-side removal of an active screen, which returns that device to its start page
 - Visual manual calibration with zoom, pan, screen focus, dragging, numeric positions, 90° rotation, row, and grid starting layouts
 - A controller-side **Find** control that shows the selected screen's name on the physical device
 - Arbitrary screen sizes, gaps, overlap, and rotation in one world-coordinate system
@@ -48,9 +50,9 @@ WebSockets to the local production server while keeping the same hostname betwee
 ## Three-screen demonstration
 
 1. Start the app from a computer on the same Wi-Fi network as three devices.
-2. On the first device, select **Create new session**. It becomes the controller and shows the QR code and join URL.
+2. On the first device, select **Create controller room**. Leave **Use this device as a screen** off when it is only the controller; it can still show the QR code, choose scenes, and arrange every other display.
 3. On each additional device, scan the code or open the network URL and enter the six-character room code. They open directly in display mode.
-4. Place the devices on the table. In the controller’s **Place the real screens** editor, drag the tiles and adjust rotation until they match the physical arrangement. **Arrange row** and **Arrange grid** are only starting points.
+4. Place the devices on the table. In the controller’s **Place the real screens** editor, select a screen, zoom or pan the map, then drag tiles and adjust rotation until they match the physical arrangement. Use **Find** to light up a particular phone; **Remove** returns a device to its start page. **Arrange row** and **Arrange grid** are only starting points.
 5. Select **Moving object**, then **Start scene**. The glow moves through the calculated world and crosses the physical screen boundaries.
 6. Try **Scanner**, then choose a PNG, JPEG, or WebP image (up to 2 MB) for **Image**. Every screen receives only a cropped view at render time.
 
