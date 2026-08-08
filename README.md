@@ -40,6 +40,10 @@ npm start
 
 `npm start` serves the built client and signalling server on port `3000` by default. Copy `.env.example` to `.env` only when setting a public QR origin or deployment options.
 
+For a stable public QR address, use the named Cloudflare Tunnel guide for
+[`mosaic.a-vernalis.com`](docs/CLOUDFLARE_TUNNEL.md). It forwards HTTPS and
+WebSockets to the local production server while keeping the same hostname between events.
+
 ## Three-screen demonstration
 
 1. Start the app from a computer on the same Wi-Fi network as three devices.
@@ -79,7 +83,7 @@ Backgrounded mobile browsers may pause rendering and networking. When a display 
 - Socket payloads are validated with strict schemas; controller requests and clock pings are rate-limited.
 - Images stay in the room’s memory only, accept PNG/JPEG/WebP data URLs only, and are limited to 2 MB before encoding. Rooms are not persisted and are removed after 15 minutes empty or 8 hours total age.
 - The project executes no user-provided code and uses no `eval`.
-- Use HTTPS for any public deployment. A public reverse proxy or tunnel must forward WebSocket upgrades; set `VITE_PUBLIC_URL` to its HTTPS origin so QR links are correct.
+- Use HTTPS for any public deployment. A public reverse proxy or tunnel must forward WebSocket upgrades; set `VITE_PUBLIC_URL` to its HTTPS origin so QR links are correct. The included [named Cloudflare Tunnel guide](docs/CLOUDFLARE_TUNNEL.md) uses `mosaic.a-vernalis.com`.
 
 See [Security notes](docs/ARCHITECTURE.md#security-boundaries) for the exact scope.
 
