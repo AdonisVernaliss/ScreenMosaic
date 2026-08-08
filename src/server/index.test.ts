@@ -71,6 +71,15 @@ describe('mosaic signalling server', () => {
     if (!rejoined.ok) return;
     expect(rejoined.data.devices).toHaveLength(2);
     expect(rejoined.data.devices.find((device) => device.id === displayId)?.connected).toBe(true);
+    expect(rejoined.data.scene.startedAt).toBe(started.data.scene.startedAt);
+
+    const identifying = nextIdentify(reconnected);
+    const identified = await emitUntypedAck<PublicRoomState>(owner, 'screen:identify', {
+      ownerToken: created.data.ownerToken,
+      deviceId: displayId
+    });
+    expect(identified.ok).toBe(true);
+    expect(await identifying).toMatchObject({ deviceId: displayId });
   });
 });
 
@@ -105,5 +114,36 @@ function emitAck<T>(
       clearTimeout(timer);
       resolve(result);
     });
+  });
+}
+
+function emitUntypedAck<T>(
+  socket: MosaicSocket,
+  event: string,
+  payload: unknown
+): Promise<{ ok: true; data: T } | { ok: false; error: string }> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(
+      () => reject(new Error(`Timed out waiting for ${event} acknowledgement.`)),
+      3_000
+    );
+    (
+      socket as unknown as {
+        emit: (name: string, body: unknown, callback: Ack<T>) => void;
+      }
+    ).emit(event, payload, (result) => {
+      clearTimeout(timer);
+      resolve(result);
+    });
+  });
+}
+
+function nextIdentify(socket: MosaicSocket): Promise<{ deviceId: string; expiresAt: number }> {
+  return new Promise((resolve) => {
+    (
+      socket as unknown as {
+        once: (event: string, listener: (payload: { deviceId: string; expiresAt: number }) => void) => void;
+      }
+    ).once('screen:identify', resolve);
   });
 }

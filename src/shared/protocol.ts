@@ -103,11 +103,22 @@ export const setSceneRunningSchema = z.object({
   running: z.boolean()
 });
 
+export const identifyScreenSchema = z.object({
+  ownerToken: ownerTokenSchema,
+  deviceId: deviceIdSchema
+});
+export const screenIdentifySchema = z.object({
+  deviceId: deviceIdSchema,
+  expiresAt: z.number().finite().positive()
+});
+export type ScreenIdentify = z.infer<typeof screenIdentifySchema>;
+
 export const timePingSchema = z.object({ sentAt: z.number().finite() });
 
 export interface ServerEvents {
   'room:state': (state: PublicRoomState) => void;
   'room:error': (message: string) => void;
+  'screen:identify': (notice: ScreenIdentify) => void;
 }
 
 export interface ClientEvents {
@@ -125,6 +136,10 @@ export interface ClientEvents {
   'scene:set': (payload: z.infer<typeof setSceneSchema>, ack: Ack<PublicRoomState>) => void;
   'scene:running': (
     payload: z.infer<typeof setSceneRunningSchema>,
+    ack: Ack<PublicRoomState>
+  ) => void;
+  'screen:identify': (
+    payload: z.infer<typeof identifyScreenSchema>,
     ack: Ack<PublicRoomState>
   ) => void;
   'time:ping': (payload: z.infer<typeof timePingSchema>, ack: Ack<{ serverNow: number }>) => void;

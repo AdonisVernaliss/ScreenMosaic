@@ -5,6 +5,7 @@ import type {
   ClientEvents,
   OwnerRoomState,
   PublicRoomState,
+  ScreenIdentify,
   SceneName,
   ServerEvents,
   TileLayout
@@ -47,8 +48,10 @@ export function App() {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [joinCode, setJoinCode] = useState(initialCode);
+  const [identifyNotice, setIdentifyNotice] = useState<ScreenIdentify | null>(null);
   const sessionRef = useRef<ActiveSession | null>(null);
   const pendingJoinRef = useRef(initialCode);
+  const identifyTimer = useRef<number | null>(null);
   const clockOffset = useClockSync(socket, room !== null);
 
   const joinSession = useCallback(
@@ -97,16 +100,27 @@ export function App() {
     const onDisconnect = () => setConnection('offline');
     const onState = (next: PublicRoomState) => setRoom(next);
     const onError = (message: string) => setError(message);
+    const onIdentify = (notice: ScreenIdentify) => {
+      if (identifyTimer.current) window.clearTimeout(identifyTimer.current);
+      setIdentifyNotice(notice);
+      identifyTimer.current = window.setTimeout(
+        () => setIdentifyNotice(null),
+        Math.max(0, notice.expiresAt - Date.now())
+      );
+    };
     socket.on('connect', onConnect);
     socket.on('disconnect', onDisconnect);
     socket.on('room:state', onState);
     socket.on('room:error', onError);
+    socket.on('screen:identify', onIdentify);
     socket.connect();
     return () => {
       socket.off('connect', onConnect);
       socket.off('disconnect', onDisconnect);
       socket.off('room:state', onState);
       socket.off('room:error', onError);
+      socket.off('screen:identify', onIdentify);
+      if (identifyTimer.current) window.clearTimeout(identifyTimer.current);
       socket.disconnect();
     };
   }, [joinSession, socket]);
@@ -203,6 +217,10 @@ export function App() {
     void invokeOwner((token, ack) =>
       socket.emit('scene:running', { ownerToken: token, running }, ack)
     );
+  const identifyScreen = (deviceId: string) =>
+    void invokeOwner((token, ack) =>
+      socket.emit('screen:identify', { ownerToken: token, deviceId }, ack)
+    );
   const chooseImage = (file: File | undefined) => {
     if (!file) return;
     if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type) || file.size > 2_000_000) {
@@ -233,7 +251,13 @@ export function App() {
 
   if (mode === 'display' || !owner) {
     return (
-      <Display room={room} deviceId={deviceId} clockOffset={clockOffset} connection={connection} />
+      <Display
+        room={room}
+        deviceId={deviceId}
+        clockOffset={clockOffset}
+        connection={connection}
+        identifyNotice={identifyNotice}
+      />
     );
   }
 
@@ -249,6 +273,7 @@ export function App() {
       onRunning={setRunning}
       onScene={setScene}
       onImage={chooseImage}
+      onIdentify={identifyScreen}
       onDisplay={() => setMode('display')}
     />
   );
@@ -359,12 +384,14 @@ function Display({
   room,
   deviceId,
   clockOffset,
-  connection
+  connection,
+  identifyNotice
 }: {
   room: PublicRoomState;
   deviceId: string;
   clockOffset: number;
   connection: string;
+  identifyNotice: ScreenIdentify | null;
 }) {
   const requestFullscreen = () =>
     document.documentElement.requestFullscreen?.().catch(() => undefined);
@@ -376,6 +403,13 @@ function Display({
         clockOffset={clockOffset}
         className="stage-canvas"
       />
+      {identifyNotice?.deviceId === deviceId && (
+        <div className="screen-identification" role="status">
+          <span className="eyebrow">This screen</span>
+          <strong>{room.devices.find((device) => device.id === deviceId)?.label}</strong>
+          <p>Matched in the controller.</p>
+        </div>
+      )}
       {!room.scene.running && (
         <div className="stage-idle">
           <span className="brand-mark">SM</span>
@@ -403,6 +437,7 @@ function Controller({
   onRunning,
   onScene,
   onImage,
+  onIdentify,
   onDisplay
 }: {
   room: PublicRoomState;
@@ -415,6 +450,7 @@ function Controller({
   onRunning: (running: boolean) => void;
   onScene: (name: SceneName) => void;
   onImage: (file: File | undefined) => void;
+  onIdentify: (deviceId: string) => void;
   onDisplay: () => void;
 }) {
   const inviteUrl = publicRoomUrl(room.code);
@@ -508,6 +544,13 @@ function Controller({
                 <small>
                   {device.viewport.width} × {device.viewport.height}
                 </small>
+                <button
+                  className="device-identify"
+                  type="button"
+                  onClick={() => onIdentify(device.id)}
+                >
+                  Find
+                </button>
               </div>
             ))}
           </div>

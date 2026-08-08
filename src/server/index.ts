@@ -5,6 +5,7 @@ import express, { type Express } from 'express';
 import { Server, type Socket } from 'socket.io';
 import {
   createSessionSchema,
+  identifyScreenSchema,
   joinSessionSchema,
   setLayoutsSchema,
   setLayoutSchema,
@@ -20,6 +21,7 @@ import { RoomStore, type StoredRoom } from './room-store.js';
 
 const SOCKET_WINDOW_MS = 1_000;
 const SWEEP_INTERVAL_MS = 60_000;
+const IDENTIFY_DURATION_MS = 5_000;
 
 interface SocketContext {
   roomCode?: string;
@@ -196,6 +198,21 @@ function configureSocket(
     if (!updated) return reject(ack, 'Could not update playback.');
     broadcast(io, store, updated);
     ack({ ok: true, data: store.toPublic(updated) });
+  });
+
+  socket.on('screen:identify', (payload, ack) => {
+    if (!allow(socket, context, 'identify', 4, ack)) return;
+    const parsed = identifyScreenSchema.safeParse(payload);
+    const room = currentRoom(context, store);
+    if (!parsed.success || !room || !store.isOwner(room, parsed.data.ownerToken))
+      return reject(ack, 'Only the controller can identify a screen.');
+    if (!room.devices.has(parsed.data.deviceId))
+      return reject(ack, 'This screen is no longer in the mosaic.');
+    io.to(room.code).emit('screen:identify', {
+      deviceId: parsed.data.deviceId,
+      expiresAt: Date.now() + IDENTIFY_DURATION_MS
+    });
+    ack({ ok: true, data: store.toPublic(room) });
   });
 
   socket.on('time:ping', (payload, ack) => {

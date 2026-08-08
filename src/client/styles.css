@@ -274,6 +274,39 @@ label {
   height: 42px;
   font-size: 12px;
 }
+.screen-identification {
+  position: fixed;
+  inset: 0;
+  z-index: 2;
+  display: grid;
+  place-content: center;
+  gap: 12px;
+  padding: 32px;
+  background:
+    radial-gradient(circle, rgba(200, 246, 161, 0.25), transparent 42%),
+    rgba(7, 16, 19, 0.72);
+  color: #effbe9;
+  text-align: center;
+  animation: screen-identification-pulse 0.8s ease-in-out infinite alternate;
+}
+.screen-identification strong {
+  font-family: Georgia, 'Times New Roman', serif;
+  font-size: clamp(54px, 16vw, 108px);
+  font-weight: 400;
+  letter-spacing: -0.07em;
+}
+.screen-identification p {
+  margin: 0;
+  color: #c8f6a1;
+}
+@keyframes screen-identification-pulse {
+  from {
+    box-shadow: inset 0 0 0 10px rgba(157, 248, 207, 0.24);
+  }
+  to {
+    box-shadow: inset 0 0 0 26px rgba(200, 246, 161, 0.75);
+  }
+}
 .controller {
   min-height: 100svh;
   padding: 22px clamp(18px, 4vw, 62px) 52px;
@@ -461,6 +494,18 @@ label {
   margin-left: auto;
   color: #71847b;
   font-size: 10px;
+}
+.device-identify {
+  padding: 5px 7px;
+  border: 1px solid rgba(157, 248, 207, 0.27);
+  background: transparent;
+  color: #c8f6a1;
+  font-size: 10px;
+  font-weight: 700;
+}
+.device-identify:hover {
+  border-color: #9df8cf;
+  background: rgba(157, 248, 207, 0.1);
 }
 .dot {
   width: 7px;
