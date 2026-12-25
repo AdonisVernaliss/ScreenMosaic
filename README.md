@@ -30,7 +30,7 @@ The vertical slice is real: create a session, scan its one-time QR invitation or
 Requirements: Node.js 20.19 or newer and a recent desktop or mobile browser.
 
 ```bash
-npm install
+npm ci
 npm run dev
 ```
 
